@@ -127,7 +127,7 @@ void BaseItemUpdater::readExistingFirmWare()
 void BaseItemUpdater::createSoftwareObject(const std::string& inventoryPath,
                                            const std::string& deviceVersion)
 {
-    auto versionId = getIdProperty(deviceVersion);
+    auto versionId = getIdPropertyForInventory(inventoryPath, deviceVersion);
 
     auto model = getModel(inventoryPath);
     auto manufacturer = getManufacturer(inventoryPath);
@@ -140,7 +140,8 @@ void BaseItemUpdater::createSoftwareObject(const std::string& inventoryPath,
     }
     else
     {
-        std::string uuid = getUUID(model, manufacturer);
+        std::string uuid = getUUIDForInventory(inventoryPath, model,
+                                               manufacturer);
         if (uuid == "")
         {
             std::cerr << "\nUUID not found " << uuid;

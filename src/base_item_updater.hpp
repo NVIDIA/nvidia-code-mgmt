@@ -312,6 +312,40 @@ class BaseItemUpdater :
     }
 
     /**
+     * @brief Per-inventory-path variant of getUUID. Updaters that publish one
+     *        software object per UUID override this to return the UUID that
+     *        belongs to the given path. The default keeps the existing
+     *        behaviour (model/manufacturer lookup).
+     *
+     * @param inventoryPath
+     * @param model
+     * @param manufacture
+     * @return std::string
+     */
+    virtual std::string getUUIDForInventory(
+        [[maybe_unused]] const std::string& inventoryPath,
+        const std::string& model, const std::string& manufacture) const
+    {
+        return getUUID(model, manufacture);
+    }
+
+    /**
+     * @brief Per-inventory-path variant of getIdProperty, used when the
+     *        software object for a device is created. The default keeps the
+     *        existing behaviour.
+     *
+     * @param inventoryPath
+     * @param deviceVersion
+     * @return std::string
+     */
+    virtual std::string
+        getIdPropertyForInventory([[maybe_unused]] const std::string& inventoryPath,
+                                  const std::string& deviceVersion)
+    {
+        return getIdProperty(deviceVersion);
+    }
+
+    /**
      * @brief Process images,
      *          1) Creates Unique ID for dbus object
      *          2) calls initiates update
