@@ -344,13 +344,6 @@ class BaseItemUpdater :
     virtual int processImage(std::filesystem::path& filePath);
 
     /**
-     * @brief removes inventory path from version dbus object
-     *
-     * @param inventoryPath
-     */
-    void removeObject(const std::string& inventoryPath);
-
-    /**
      * @brief Reads existing firmware and updates the devices
      *
      */
@@ -389,14 +382,6 @@ class BaseItemUpdater :
      */
     void onInventoryChanged(const std::string& devicePath,
                             const Properties& properties);
-
-    /**
-     * @brief On onvoke of activation the f/w update scripts / commands are
-     * invoked
-     *
-     * @param activation
-     */
-    void invokeActivation(const std::unique_ptr<Version>& activation);
 
     // TODO add VDT methods here
 
@@ -635,7 +620,6 @@ class BaseItemUpdater :
     std::map<std::string, std::tuple<std::string, std::string, std::string>>
         deviceIds;
 
-    std::string imageUploadDir;
     std::string busName;
     std::string serviceName;
     std::vector<sdbusplus::bus::match_t> activationMatches;

@@ -203,7 +203,7 @@ class SMCUItemUpdater : public BaseItemUpdater
             }
             const std::string path =
                 std::string(SOFTWARE_OBJPATH) + "/" + detectedPlatformSmcu;
-            version->second->updateVersionString(getVersion(path));
+            version->second->extendedVersion(getVersion(path));
             pendingPlatformConvergence = false;
         }
         catch (const std::exception& e)

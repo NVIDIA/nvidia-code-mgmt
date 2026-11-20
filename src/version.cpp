@@ -21,11 +21,8 @@
 
 #include "xyz/openbmc_project/Common/error.hpp"
 
-#include <openssl/sha.h>
-
 #include <fstream>
 #include <iostream>
-#include <sstream>
 #include <stdexcept>
 #include <string>
 
@@ -397,40 +394,6 @@ bool Version::isCompatible(const std::string& inventoryPath)
         return deviceManufacturer == manufacturer;
     }
     return true;
-}
-
-void Version::storeImage()
-{
-    // Store image in persistent only store the latest one by removing old ones
-    auto src = path();
-    auto dst = std::filesystem::path(IMG_DIR_PERSIST) /
-               itemUpdaterUtils->getName() / uuid();
-    if (src == dst)
-    {
-        // This happens when updating an stored image, no need to store it again
-        return;
-    }
-    try
-    {
-        std::filesystem::remove_all(dst);
-        std::filesystem::create_directories(dst);
-        std::filesystem::copy(src, dst);
-        dst += std::filesystem::path(src).filename();
-        path(dst.string()); // Update the FilePath interface
-    }
-    catch (const std::filesystem::filesystem_error& e)
-    {
-        log<level::ERR>(
-            "Error storing device image", entry("ERROR=%s", e.what()),
-            entry("SRC=%s", src.c_str()), entry("DST=%s", dst.c_str()));
-    }
-    catch (const std::exception& e)
-    {
-        log<level::ERR>("Error storing device image",
-                        entry("ERROR=%s", e.what()));
-    }
-    // FIXME if not deleted then PLDM fail to extract image
-    std::filesystem::remove(src);
 }
 
 std::string Version::getUpdateService(const std::string& inventoryPath)

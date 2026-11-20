@@ -291,7 +291,7 @@ TEST_F(VersionTest, ActivationResetsProgressForNonActivatingStates)
 {
     auto version = makeVersion();
     version->activationProgress =
-        std::make_unique<ActivationProgress>(bus, version->getObjectPath());
+        std::make_unique<ActivationProgress>(bus, version->objPath);
 
     EXPECT_EQ(version->activation(Version::Status::Ready),
               Version::Status::Ready);
@@ -303,18 +303,6 @@ TEST_F(VersionTest, ActivationWithEmptyPathKeepsPreviousStatus)
     auto version = makeVersion("", Version::Status::Ready);
     EXPECT_EQ(version->activation(Version::Status::Activating),
               Version::Status::Ready);
-}
-
-TEST_F(VersionTest, VersionAccessorsReturnConstructionValues)
-{
-    auto version = makeVersion("/tmp/test-image.bin", Version::Status::Ready,
-                               "uuid-accessors");
-
-    EXPECT_EQ(version->getManufacturer(), "NVIDIA");
-    EXPECT_EQ(version->getModel(), "Model-A");
-    EXPECT_EQ(version->getVersionString(), "1.2.3");
-    EXPECT_EQ(version->getObjectPath(), "/xyz/openbmc_project/software/test");
-    EXPECT_EQ(version->uuid(), "uuid-accessors");
 }
 
 TEST_F(VersionTest, ActivationFailsWhenVerificationFails)
@@ -606,7 +594,7 @@ TEST_F(VersionTest, FinishActivationSkipsAwaitToActivateWhenNoDeviceUpdated)
     // updatedDevices stays empty there, so no activation cycle is claimed.
     auto version = makeVersion("/tmp/test-image.bin", Version::Status::Ready);
     version->activationProgress =
-        std::make_unique<ActivationProgress>(bus, version->getObjectPath());
+        std::make_unique<ActivationProgress>(bus, version->objPath);
 
     version->finishActivation();
     EXPECT_THAT(appendedStrings,
@@ -643,7 +631,7 @@ TEST_F(VersionTest, OnUpdateFailedClearsQueueAndCleansUp)
     // performed by onUpdateFailed().
     auto version = makeVersion("/tmp/test-image.bin", Version::Status::Ready);
     version->activationProgress =
-        std::make_unique<ActivationProgress>(bus, version->getObjectPath());
+        std::make_unique<ActivationProgress>(bus, version->objPath);
     version->deviceQueue.push("/xyz/openbmc_project/inventory/gpu0");
 
     version->onUpdateFailed();
@@ -659,7 +647,7 @@ TEST_F(VersionTest, DoUpdateWithEmptyQueueFinishesActivation)
 {
     auto version = makeVersion("/tmp/test-image.bin", Version::Status::Ready);
     version->activationProgress =
-        std::make_unique<ActivationProgress>(bus, version->getObjectPath());
+        std::make_unique<ActivationProgress>(bus, version->objPath);
 
     EXPECT_TRUE(version->doUpdate());
     EXPECT_EQ(version->activation(), Version::Status::Active);
@@ -719,7 +707,7 @@ TEST_F(VersionTest, StartActivationReusesExistingActivationProgress)
 
     auto version = makeVersion("/tmp/test-image.bin");
     version->activationProgress =
-        std::make_unique<ActivationProgress>(bus, version->getObjectPath());
+        std::make_unique<ActivationProgress>(bus, version->objPath);
     auto* progress = version->activationProgress.get();
 
     EXPECT_EQ(version->startActivation(), Version::Status::Activating);
@@ -830,70 +818,6 @@ TEST_F(VersionTest, GetUpdateServiceDelegatesToItemUpdaterUtils)
     EXPECT_EQ(itemUpdaterUtils.lastUpdateVersion, "1.2.3");
     EXPECT_EQ(itemUpdaterUtils.lastUpdateFilter.type,
               TargetFilterType::UpdateSelected);
-}
-
-TEST_F(VersionTest, StoreImageReturnsEarlyWhenImageIsAlreadyPersistent)
-{
-    const auto persistentPath = (std::filesystem::path(IMG_DIR_PERSIST) /
-                                 itemUpdaterUtils.getName() / "uuid-1")
-                                    .string();
-    auto version =
-        makeVersion(persistentPath, Version::Status::Ready, "uuid-1");
-
-    version->storeImage();
-    EXPECT_EQ(version->path(), persistentPath);
-}
-
-TEST_F(VersionTest, StoreImageCopiesImageToPersistentLocation)
-{
-    const auto sourceDir =
-        std::filesystem::temp_directory_path() / "version-src";
-    std::filesystem::create_directories(sourceDir);
-    const auto sourcePath = sourceDir / "test-image.bin";
-    {
-        std::ofstream output(sourcePath);
-        output << "payload";
-    }
-
-    itemUpdaterUtils.updaterName = "VersionStoreTest";
-    const auto destRoot = std::filesystem::path(IMG_DIR_PERSIST) /
-                          itemUpdaterUtils.getName() / "uuid-1";
-    std::error_code ec;
-    std::filesystem::create_directories(std::filesystem::path(IMG_DIR_PERSIST),
-                                        ec);
-    if (ec)
-    {
-        GTEST_SKIP() << "persistent image directory is not writable: "
-                     << ec.message();
-    }
-    std::filesystem::remove_all(destRoot);
-
-    auto version =
-        makeVersion(sourcePath.string(), Version::Status::Ready, "uuid-1");
-    version->storeImage();
-
-    auto expectedPath = destRoot;
-    expectedPath += sourcePath.filename();
-    EXPECT_EQ(version->path(), expectedPath.string());
-    EXPECT_TRUE(std::filesystem::exists(destRoot / sourcePath.filename()));
-    EXPECT_FALSE(std::filesystem::exists(sourcePath));
-
-    std::filesystem::remove_all(destRoot.parent_path());
-    std::filesystem::remove_all(sourceDir);
-}
-
-TEST_F(VersionTest, StoreImageHandlesFilesystemCopyFailure)
-{
-    itemUpdaterUtils.updaterName = "VersionStoreError";
-    auto version = makeVersion("/tmp/nonexistent-version-image.bin",
-                               Version::Status::Ready, "uuid-error");
-
-    EXPECT_NO_THROW(version->storeImage());
-    EXPECT_EQ(version->path(), "/tmp/nonexistent-version-image.bin");
-
-    const auto destRoot = std::filesystem::path(IMG_DIR_PERSIST) /
-                          itemUpdaterUtils.getName() / "uuid-error";
-    std::filesystem::remove_all(destRoot.parent_path());
 }
 
 // ========================== logging helpers ==========================

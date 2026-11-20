@@ -4,7 +4,6 @@ psu_inc = include_directories('.', '../recovery_tool/common')
 source_files = [
     'main.cpp',
     'version.cpp',
-    'version.cpp',
     'watch.cpp',
     'base_controller.cpp',
     'dbusutils.cpp',

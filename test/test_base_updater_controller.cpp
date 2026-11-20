@@ -593,33 +593,6 @@ TEST_F(BaseUpdaterControllerTest, ReadExistingFirmwareVisitsKnownInventoryPaths)
               "/xyz/openbmc_project/inventory/gpu1");
 }
 
-TEST_F(BaseUpdaterControllerTest, ReadExistingFirmwareProcessesPersistentFiles)
-{
-    ProcessCaptureUpdater updater(bus);
-    const auto persistDir = std::filesystem::path(IMG_DIR_PERSIST);
-    const auto imagePath = persistDir / "test-base-updater-controller.bin";
-
-    std::error_code ec;
-    std::filesystem::create_directories(persistDir, ec);
-    if (ec)
-    {
-        GTEST_SKIP() << "persistent image directory is not writable: "
-                     << ec.message();
-    }
-    writeFile(imagePath, "payload");
-
-    updater.readExistingFirmWare();
-
-    auto found = std::find_if(
-        updater.initiateCalls.begin(), updater.initiateCalls.end(),
-        [&imagePath](const ProcessCaptureUpdater::InitiateCall& call) {
-            return call.filePath == imagePath.string();
-        });
-    EXPECT_NE(found, updater.initiateCalls.end());
-
-    std::filesystem::remove(imagePath);
-}
-
 TEST_F(BaseUpdaterControllerTest,
        CreateSoftwareObjectAddsVersionAndEraseRemovesIt)
 {
@@ -969,20 +942,6 @@ TEST_F(BaseUpdaterControllerTest,
                      "1.2.3", {TargetFilterType::UpdateAll, {}})),
                  "");
 #endif
-}
-
-TEST_F(BaseUpdaterControllerTest, InvokeActivationRequestsUpdateOnVersion)
-{
-    TestableItemUpdater updater(bus);
-    updater.inventorySupportedValue = false;
-    updater.inventoryPaths = {"/xyz/openbmc_project/inventory/gpu0"};
-
-    auto version = updater.createVersion(
-        "/xyz/openbmc_project/software/Version123", "Version123", "Version123",
-        "uuid-1", "/tmp/image.bin", Version::Status::Ready);
-
-    updater.invokeActivation(version);
-    EXPECT_EQ(version->activation(), Version::Status::Activating);
 }
 
 TEST_F(BaseUpdaterControllerTest, BaseControllerRemovesFileWhenUpdaterFails)

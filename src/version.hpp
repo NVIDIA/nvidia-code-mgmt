@@ -19,7 +19,6 @@
 
 #include "activation_listener.hpp"
 #include "dbusutils.hpp"
-#include "version.hpp"
 #include "xyz/openbmc_project/Common/FilePath/server.hpp"
 #include "xyz/openbmc_project/Common/UUID/server.hpp"
 #include "xyz/openbmc_project/Object/Delete/server.hpp"
@@ -40,7 +39,6 @@
 #include <xyz/openbmc_project/Inventory/Decorator/SKU/server.hpp>
 #include <xyz/openbmc_project/Software/Activation/server.hpp>
 #include <xyz/openbmc_project/Software/ActivationProgress/server.hpp>
-#include <xyz/openbmc_project/Software/ExtendedVersion/server.hpp>
 #include <xyz/openbmc_project/Software/Settings/server.hpp>
 #include <xyz/openbmc_project/Software/UpdatePolicy/server.hpp>
 
@@ -301,7 +299,6 @@ class Version : public VersionInherit, public DBUSUtils
                        VersionInherit::action::defer_emit),
         DBUSUtils(bus), eraseCallback(callback), versionId(versionId),
         objPath(objPath), model(model), manufacturer(manufacturer),
-        verstionStr(versionString),
         systemdSignals(
             bus,
             sdbusRule::type::signal() + sdbusRule::member("JobRemoved") +
@@ -329,54 +326,8 @@ class Version : public VersionInherit, public DBUSUtils
         emit_object_added();
     }
 
-    /**
-     * @brief Get the Manufacturer object
-     *
-     * @return std::string
-     */
-    std::string getManufacturer()
-    {
-        return manufacturer;
-    }
-
-    /**
-     * @brief Get the Model object
-     *
-     * @return std::string
-     */
-    std::string getModel()
-    {
-        return model;
-    }
-
-    /**
-     * @brief Get the Version String object
-     *
-     * @return const std::string&
-     */
-    const std::string& getVersionString() const
-    {
-        return verstionStr;
-    }
-
-    void updateVersionString(const std::string& value)
-    {
-        verstionStr = value;
-        extendedVersion(value);
-    }
-
     /** @brief Activation */
     using VersionInherit::activation;
-
-    /**
-     * @brief Get the Object Path object
-     *
-     * @return const std::string&
-     */
-    const std::string& getObjectPath() const
-    {
-        return objPath;
-    }
 
     /**
      * @brief requestedActivation to initate the update
@@ -498,12 +449,6 @@ class Version : public VersionInherit, public DBUSUtils
     bool isCompatible(const std::string& inventoryPath);
 
     /**
-     * @brief Moves images to persistant path
-     *
-     */
-    void storeImage();
-
-    /**
      * @brief Get the Update Service object
      *
      * @param inventoryPath
@@ -566,8 +511,6 @@ class Version : public VersionInherit, public DBUSUtils
     std::string model;
 
     std::string manufacturer;
-
-    std::string verstionStr;
 
     sdbusplus::bus::match_t systemdSignals;
 

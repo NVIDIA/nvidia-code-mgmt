@@ -61,24 +61,6 @@ class OCPRecovery : public BaseItemUpdater
     std::string getModel(const std::string& inventoryPath) const override;
 
     /**
-     * @brief Fetch path to update file transferred by PLDM
-     *
-     * @param dirPath
-     * @return std::string
-     */
-    std::string getUpdateFilePath(const std::string& dirPath) const
-    {
-        auto iter = std::filesystem::directory_iterator(dirPath);
-
-        if (iter != std::filesystem::end(iter))
-        {
-            return iter->path();
-        }
-        log<level::ERR>("Directory does not contain any files");
-        return "";
-    }
-
-    /**
      * @brief Get service arguments
      *
      * @param inventoryPath

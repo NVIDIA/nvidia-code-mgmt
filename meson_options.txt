@@ -356,22 +356,6 @@ option('INVENTORY_PATH_BASE',
        value: '/xyz/openbmc_project/inventory/system',
        description: 'The base path for inventory')
 
-option('IMG_DIR',
-       type: 'string',
-       value: '/tmp/images',
-       description: 'The directory where downloaded or uploaded images are placed and extracted')
-
-
-option('IMG_DIR_PERSIST',
-       type: 'string',
-       value: '/var/lib/obmc/fwimgs',
-       description: 'The writable directory to store updated images persistently')
-
-option('IMG_DIR_BUILTIN',
-       type: 'string',
-       value: '/usr/share/obmc/fwimgs',
-       description: 'The read-only directory where the built-in images are stored')
-
 option(
     'MOCK_UTILS',
     type: 'boolean',

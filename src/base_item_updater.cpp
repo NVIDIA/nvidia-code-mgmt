@@ -106,25 +106,6 @@ void BaseItemUpdater::readExistingFirmWare()
     {
         readDeviceDetails(p);
     }
-    // update the Existing firmwares
-    if (std::filesystem::exists(IMG_DIR_PERSIST))
-    {
-        for (const auto& entry :
-             std::filesystem::directory_iterator(IMG_DIR_PERSIST))
-        {
-            // Ignore return
-            std::filesystem::path filePath = entry.path();
-            std::error_code ec;
-            if (std::filesystem::is_regular_file(filePath, ec))
-            {
-                processImage(filePath);
-            }
-            if (ec)
-            {
-                std::cerr << "Error in is_regular_file: " << ec.message();
-            }
-        }
-    }
 }
 
 void BaseItemUpdater::createSoftwareObject(const std::string& inventoryPath,
@@ -243,13 +224,6 @@ void BaseItemUpdater::onInventoryChanged(const std::string& devicePath,
         }
     }
 }
-void BaseItemUpdater::invokeActivation(
-    const std::unique_ptr<Version>& activation)
-{
-
-    activation->requestedActivation(Version::RequestedActivations::Active);
-}
-
 int BaseItemUpdater::initiateUpdateImage(const std::string& objPath,
                                          const std::string& filePath,
                                          const std::string& versionStr,
