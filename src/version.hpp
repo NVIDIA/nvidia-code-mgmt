@@ -17,7 +17,6 @@
 
 #pragma once
 
-#include "activation_listener.hpp"
 #include "dbusutils.hpp"
 #include "xyz/openbmc_project/Common/FilePath/server.hpp"
 #include "xyz/openbmc_project/Common/UUID/server.hpp"
@@ -47,6 +46,19 @@
 #include <queue>
 #include <string>
 #include <vector>
+
+enum class TargetFilterType
+{
+    UpdateNone,
+    UpdateSelected,
+    UpdateAll
+};
+
+struct TargetFilter
+{
+    TargetFilterType type;
+    std::vector<std::string> targets;
+};
 
 namespace nvidia
 {
@@ -169,6 +181,7 @@ class ActivationProgress : public ActivationProgressInherit
     }
 };
 
+class BaseItemUpdater;
 class Version;
 class Delete;
 
@@ -272,29 +285,12 @@ class Version : public VersionInherit, public DBUSUtils
 {
   public:
     using Status = Activations;
-    /**
-     * @brief Construct a new Version object
-     *
-     * @param bus
-     * @param versionString
-     * @param objPath
-     * @param uniqueId
-     * @param versionId
-     * @param filePath
-     * @param activationStatus
-     * @param model
-     * @param manufacturer
-     * @param callback
-     * @param activationListener
-     * @param itemUpdaterUtils
-     */
     Version(sdbusplus::bus_t& bus, const std::string& versionString,
             const std::string& objPath, const std::string& uniqueId,
             const std::string& versionId, const std::string& filePath,
             const Status& activationStatus, const std::string& model,
             const std::string& manufacturer, eraseFunc callback,
-            ActivationListener* activationListener,
-            ItemUpdaterUtils* itemUpdaterUtils) :
+            uint32_t timeoutSec, BaseItemUpdater* itemUpdaterUtils) :
         VersionInherit(bus, (objPath).c_str(),
                        VersionInherit::action::defer_emit),
         DBUSUtils(bus), eraseCallback(callback), versionId(versionId),
@@ -305,7 +301,6 @@ class Version : public VersionInherit, public DBUSUtils
                 sdbusRule::path("/org/freedesktop/systemd1") +
                 sdbusRule::interface("org.freedesktop.systemd1.Manager"),
             std::bind(&Version::unitStateChange, this, std::placeholders::_1)),
-        activationListener(activationListener),
         itemUpdaterUtils(itemUpdaterUtils)
     {
         // Set properties.
@@ -313,9 +308,7 @@ class Version : public VersionInherit, public DBUSUtils
         path(filePath);
         extendedVersion(versionString);
         activation(activationStatus);
-        // Item Updater is fully constructed before any Version is created,
-        // so this virtual dispatch resolves to the derived getTimeout().
-        timeout(static_cast<uint64_t>(itemUpdaterUtils->getTimeout()));
+        timeout(timeoutSec);
 
         activationProgress = nullptr;
         updatePolicy = std::make_unique<UpdatePolicy>(bus, objPath);
@@ -528,9 +521,7 @@ class Version : public VersionInherit, public DBUSUtils
 
     std::unique_ptr<UpdatePolicy> updatePolicy;
 
-    ActivationListener* activationListener;
-
-    ItemUpdaterUtils* itemUpdaterUtils;
+    BaseItemUpdater* itemUpdaterUtils;
 
     TargetFilter targetFilter;
     std::unique_ptr<sdbusplus::Timer> timer;

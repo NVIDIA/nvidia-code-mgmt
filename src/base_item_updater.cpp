@@ -313,8 +313,8 @@ std::unique_ptr<Version> BaseItemUpdater::createVersion(
     auto versionPtr = std::make_unique<Version>(
         bus, versionString, objPath, uniqueIdentifier, versionId, filePath,
         activationStatus, model, manufacturer,
-        std::bind(&BaseItemUpdater::erase, this, std::placeholders::_1), this,
-        this);
+        std::bind(&BaseItemUpdater::erase, this, std::placeholders::_1),
+        getTimeout(), this);
 
     return versionPtr;
 }

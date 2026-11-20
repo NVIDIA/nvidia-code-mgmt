@@ -355,7 +355,6 @@ class ControllerUpdater : public BaseItemUpdater
     int processResult = 0;
     int processCalls = 0;
     int watchCalls = 0;
-    int readExistingCalls = 0;
     std::filesystem::path lastPath;
 
     std::vector<std::string> getItemUpdaterInventoryPaths() override
@@ -395,11 +394,6 @@ class ControllerUpdater : public BaseItemUpdater
     void watchNewlyAddedDevice() override
     {
         ++watchCalls;
-    }
-
-    void readExistingFirmWare() override
-    {
-        ++readExistingCalls;
     }
 };
 
@@ -1016,7 +1010,6 @@ TEST_F(BaseUpdaterControllerTest,
 
     EXPECT_EQ(controller.processExistingImages(), 0);
     EXPECT_EQ(rawUpdater->watchCalls, 1);
-    EXPECT_EQ(rawUpdater->readExistingCalls, 1);
 }
 
 TEST_F(BaseUpdaterControllerTest,

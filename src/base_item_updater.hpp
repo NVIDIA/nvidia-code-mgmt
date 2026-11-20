@@ -18,7 +18,6 @@
 #pragma once
 #include "config.h"
 
-#include "activation_listener.hpp"
 #include "dbusutils.hpp"
 #include "signature_verifier.hpp"
 #include "version.hpp"
@@ -55,10 +54,7 @@ std::string recoveryPackageModel(const std::string& updaterName,
  *  2) Performs Updates
  *  3) Creates and updates dbus object for update
  */
-class BaseItemUpdater :
-    public DBUSUtils,
-    public ActivationListener,
-    public ItemUpdaterUtils
+class BaseItemUpdater : public DBUSUtils
 {
   public:
     /**
@@ -172,8 +168,8 @@ class BaseItemUpdater :
      *
      * @return std::string
      */
-    void cleanupImageUploadDir(const std::filesystem::path& path,
-                               Version* version) const
+    virtual void cleanupImageUploadDir(const std::filesystem::path& path,
+                                       Version* version) const
     {
         std::error_code ec;
         if (std::filesystem::is_directory(path, ec))
@@ -466,8 +462,8 @@ class BaseItemUpdater :
      * @param interface
      * @return std::string
      */
-    std::string getDbusService(const std::string& path,
-                               const std::string& interface)
+    virtual std::string getDbusService(const std::string& path,
+                                       const std::string& interface)
     {
         return getService(path.c_str(), interface.c_str());
     }
@@ -539,7 +535,7 @@ class BaseItemUpdater :
      * @param targets
      * @return TargetFilter
      */
-    TargetFilter
+    virtual TargetFilter
         applyTargetFilters(const std::vector<sdbusplus::object_path>& targets);
 
     /**
@@ -572,6 +568,37 @@ class BaseItemUpdater :
     virtual bool needVerify() const
     {
         return false;
+    }
+
+    /** @brief Opt in to the Update message registry entries of the task */
+    virtual bool reportsTaskMessages() const
+    {
+        return false;
+    }
+
+    /** @brief Whether the activation leaves the image staged */
+    virtual bool requiresActivationCycle() const
+    {
+        return false;
+    }
+
+    /** @brief A recovery item updater, published as UpdaterType Recovery */
+    virtual bool isRecovery() const
+    {
+        return false;
+    }
+
+    /** @brief Whether target filtering keeps the device in the update */
+    virtual bool deviceWillBeUpdated(const std::string&,
+                                     const TargetFilter&) const
+    {
+        return true;
+    }
+
+    /** @brief Redfish name of a device, the updater name by default */
+    virtual std::string getDeviceName(const std::string&) const
+    {
+        return getName();
     }
 
     /**

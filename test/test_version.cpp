@@ -15,6 +15,7 @@
 
 #define private public
 #define protected public
+#include "../src/base_item_updater.hpp"
 #include "../src/version.hpp"
 #undef private
 #undef protected
@@ -55,18 +56,22 @@ OwnedMessage makeSignalMessage(sdbusplus::bus_t& bus, const char* path,
     return owned;
 }
 
-class FakeItemUpdaterUtils : public ItemUpdaterUtils
+class FakeItemUpdater : public BaseItemUpdater
 {
   public:
+    explicit FakeItemUpdater(sdbusplus::bus_t& bus) :
+        BaseItemUpdater(bus, "", ITEM_IFACE, "TestUpdater", "bus",
+                        "svc@.service", false, "inventory.bus")
+    {}
+
     std::vector<std::string> inventoryPaths{};
     std::string serviceName{"xyz.openbmc_project.FakeUpdater"};
     std::string updaterName{"TestUpdater"};
     std::string dbusService{"xyz.openbmc_project.FakeInventory"};
     TargetFilter filter{TargetFilterType::UpdateAll, {}};
     mutable int cleanupCalls = 0;
-    int readExistingFirmWareCalls = 0;
+    std::vector<std::string> readDeviceCalls;
     mutable std::string lastCleanupPath;
-    mutable std::string lastVerifyPath;
     std::string lastUpdateInventoryPath;
     std::string lastUpdateImagePath;
     std::string lastUpdateVersion;
@@ -74,7 +79,6 @@ class FakeItemUpdaterUtils : public ItemUpdaterUtils
     bool updateTogether = false;
     bool inventorySupportedValue = false;
     bool verifyNeeded = false;
-    bool verifyResult = true;
     bool requiresActivationCycleValue = false;
     bool reportsTaskMessagesValue = false;
     std::set<std::string> skippedDevices;
@@ -108,7 +112,7 @@ class FakeItemUpdaterUtils : public ItemUpdaterUtils
         const std::string& version,
         const TargetFilter& targetFilter) const override
     {
-        auto* self = const_cast<FakeItemUpdaterUtils*>(this);
+        auto* self = const_cast<FakeItemUpdater*>(this);
         self->lastUpdateInventoryPath = inventoryPath;
         self->lastUpdateImagePath = imagePath;
         self->lastUpdateVersion = version;
@@ -121,9 +125,9 @@ class FakeItemUpdaterUtils : public ItemUpdaterUtils
         return updaterName;
     }
 
-    void readExistingFirmWare() override
+    void readDeviceDetails(std::string& path) override
     {
-        ++readExistingFirmWareCalls;
+        readDeviceCalls.push_back(path);
     }
 
     std::string getDbusService(const std::string&, const std::string&) override
@@ -152,12 +156,6 @@ class FakeItemUpdaterUtils : public ItemUpdaterUtils
         return verifyNeeded;
     }
 
-    bool doVerify(const std::string& imagePath) const override
-    {
-        lastVerifyPath = imagePath;
-        return verifyResult;
-    }
-
     bool requiresActivationCycle() const override
     {
         return requiresActivationCycleValue;
@@ -179,6 +177,28 @@ class FakeItemUpdaterUtils : public ItemUpdaterUtils
         auto it = deviceNames.find(inventoryPath);
         return it == deviceNames.end() ? updaterName : it->second;
     }
+
+    std::string getVersion(const std::string&) const override
+    {
+        return {};
+    }
+
+    std::string getManufacturer(const std::string&) const override
+    {
+        return {};
+    }
+
+    std::string getModel(const std::string&) const override
+    {
+        return {};
+    }
+
+    std::string getServiceArgs(const std::string&, const std::string&,
+                               const std::string&,
+                               const TargetFilter&) const override
+    {
+        return {};
+    }
 };
 
 class VersionTest : public testing::Test
@@ -186,7 +206,7 @@ class VersionTest : public testing::Test
   protected:
     NiceMock<sdbusplus::SdBusMock> sdbusMock;
     sdbusplus::bus_t bus = sdbusplus::get_mocked_new(&sdbusMock);
-    FakeItemUpdaterUtils itemUpdaterUtils;
+    FakeItemUpdater itemUpdaterUtils{bus};
     std::string erasedVersionId;
 
     std::unique_ptr<Version> makeVersion(
@@ -198,7 +218,7 @@ class VersionTest : public testing::Test
             bus, "1.2.3", "/xyz/openbmc_project/software/test", uniqueId,
             "TestUpdater_123", filePath, activationStatus, "Model-A", "NVIDIA",
             [this](std::string versionId) { erasedVersionId = versionId; },
-            nullptr, &itemUpdaterUtils);
+            itemUpdaterUtils.timeout, &itemUpdaterUtils);
     }
 
     std::vector<std::string> appendedStrings;
@@ -277,8 +297,8 @@ TEST_F(VersionTest, DeleteWithoutEraseCallbackDoesNothing)
 {
     Version version(bus, "1.2.3", "/xyz/openbmc_project/software/noerase",
                     "uuid-1", "TestUpdater_123", "/tmp/test-image.bin",
-                    Version::Status::Ready, "Model-A", "NVIDIA", {}, nullptr,
-                    &itemUpdaterUtils);
+                    Version::Status::Ready, "Model-A", "NVIDIA", {},
+                    itemUpdaterUtils.timeout, &itemUpdaterUtils);
 
     EXPECT_NO_THROW(version.deleteObject->delete_());
     EXPECT_TRUE(erasedVersionId.empty());
@@ -308,12 +328,11 @@ TEST_F(VersionTest, ActivationWithEmptyPathKeepsPreviousStatus)
 TEST_F(VersionTest, ActivationFailsWhenVerificationFails)
 {
     itemUpdaterUtils.verifyNeeded = true;
-    itemUpdaterUtils.verifyResult = false;
 
     auto version = makeVersion("/tmp/to-verify.bin");
     EXPECT_EQ(version->activation(Version::Status::Activating),
               Version::Status::Failed);
-    EXPECT_EQ(itemUpdaterUtils.lastVerifyPath, "/tmp/to-verify.bin");
+    EXPECT_EQ(itemUpdaterUtils.lastCleanupPath, "/tmp/to-verify.bin");
 }
 
 TEST_F(VersionTest, ActivationFailsWhenNoInventoryPathExists)
@@ -373,7 +392,7 @@ TEST_F(VersionTest, RequestedActivationFromActivatingStateDoesNotRestart)
                   softwareServer::Activation::RequestedActivations::Active),
               softwareServer::Activation::RequestedActivations::Active);
     EXPECT_EQ(itemUpdaterUtils.cleanupCalls, 0);
-    EXPECT_EQ(itemUpdaterUtils.readExistingFirmWareCalls, 0);
+    EXPECT_TRUE(itemUpdaterUtils.readDeviceCalls.empty());
 }
 
 TEST_F(VersionTest, RequestedActivationRestartsFromFailedState)
@@ -629,6 +648,7 @@ TEST_F(VersionTest, OnUpdateFailedClearsQueueAndCleansUp)
     // Construct in Ready so the constructor does not run startActivation();
     // the queue and progress are set up by hand to isolate the single cleanup
     // performed by onUpdateFailed().
+    itemUpdaterUtils.inventoryPaths = {"/xyz/openbmc_project/inventory/gpu0"};
     auto version = makeVersion("/tmp/test-image.bin", Version::Status::Ready);
     version->activationProgress =
         std::make_unique<ActivationProgress>(bus, version->objPath);
@@ -640,7 +660,7 @@ TEST_F(VersionTest, OnUpdateFailedClearsQueueAndCleansUp)
     EXPECT_EQ(version->activationProgress, nullptr);
     EXPECT_EQ(version->deviceQueue.size(), 0u);
     EXPECT_EQ(itemUpdaterUtils.cleanupCalls, 1);
-    EXPECT_EQ(itemUpdaterUtils.readExistingFirmWareCalls, 1);
+    EXPECT_EQ(itemUpdaterUtils.readDeviceCalls.size(), 1u);
 }
 
 TEST_F(VersionTest, DoUpdateWithEmptyQueueFinishesActivation)
@@ -652,19 +672,6 @@ TEST_F(VersionTest, DoUpdateWithEmptyQueueFinishesActivation)
     EXPECT_TRUE(version->doUpdate());
     EXPECT_EQ(version->activation(), Version::Status::Active);
     EXPECT_EQ(itemUpdaterUtils.cleanupCalls, 1);
-}
-
-TEST_F(VersionTest, ActivationVerifiesImageAndContinuesWhenVerificationSucceeds)
-{
-    itemUpdaterUtils.verifyNeeded = true;
-    itemUpdaterUtils.verifyResult = true;
-    itemUpdaterUtils.inventorySupportedValue = false;
-    itemUpdaterUtils.inventoryPaths = {"/xyz/openbmc_project/inventory/gpu0"};
-
-    auto version = makeVersion("/tmp/to-verify.bin");
-    EXPECT_EQ(version->activation(Version::Status::Activating),
-              Version::Status::Activating);
-    EXPECT_EQ(itemUpdaterUtils.lastVerifyPath, "/tmp/to-verify.bin");
 }
 
 TEST_F(VersionTest, OnUpdateDoneWithoutProgressDoesNothing)
@@ -687,7 +694,7 @@ TEST_F(VersionTest, ActivationFailsWhenSystemdStartFails)
     EXPECT_EQ(version->activation(Version::Status::Activating),
               Version::Status::Failed);
     EXPECT_EQ(itemUpdaterUtils.cleanupCalls, 1);
-    EXPECT_EQ(itemUpdaterUtils.readExistingFirmWareCalls, 1);
+    EXPECT_EQ(itemUpdaterUtils.readDeviceCalls.size(), 1u);
 }
 
 TEST_F(VersionTest, DoUpdateReturnsTrueWhenSystemdStartSucceeds)

@@ -19,6 +19,7 @@
 
 #include "version.hpp"
 
+#include "base_item_updater.hpp"
 #include "xyz/openbmc_project/Common/error.hpp"
 
 #include <fstream>

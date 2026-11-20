@@ -674,7 +674,12 @@ test(
 # Version tests (with SdBusMock + #define private public)
 src_inc = include_directories('../src')
 version_test_src = declare_dependency(
-    sources: ['../src/dbusutils.cpp', '../src/version.cpp'],
+    sources: [
+        '../src/base_item_updater.cpp',
+        '../src/dbusutils.cpp',
+        '../src/signature_verifier.cpp',
+        '../src/version.cpp',
+    ],
 )
 test(
     'test_version',
