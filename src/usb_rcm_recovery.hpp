@@ -134,6 +134,12 @@ class USBRCMRecovery : public BaseItemUpdater
         return false;
     }
 
+    /** @brief Recovery item updater: no activation step is pending */
+    bool isRecovery() const override
+    {
+        return true;
+    }
+
     /**
      * @brief Get the paths to monitor for inotify
      * @details USB RCM watches each component subdirectory for file writes

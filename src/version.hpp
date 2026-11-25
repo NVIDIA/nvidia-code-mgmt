@@ -29,6 +29,7 @@
 #include <boost/algorithm/string.hpp>
 #include <boost/algorithm/string/split.hpp>
 #include <com/nvidia/Software/UpdateTimeout/server.hpp>
+#include <com/nvidia/Software/UpdaterType/server.hpp>
 #include <phosphor-logging/elog-errors.hpp>
 #include <phosphor-logging/log.hpp>
 #include <sdbusplus/bus.hpp>
@@ -84,6 +85,9 @@ using UpdatePolicyInherit = sdbusplus::server::object::object<
 
 using SKUInherit = sdbusplus::server::object::object<
     sdbusplus::xyz::openbmc_project::Inventory::Decorator::server::SKU>;
+
+using UpdaterTypeInherit = sdbusplus::server::object::object<
+    sdbusplus::com::nvidia::Software::server::UpdaterType>;
 
 using Level = sdbusplus::xyz::openbmc_project::Logging::server::Entry::Level;
 using namespace phosphor::logging;
@@ -240,6 +244,25 @@ class DeviceSKU : public SKUInherit
         SKUInherit(bus, objPath.c_str(), action::emit_interface_added)
 
     {}
+};
+
+/** @brief com.nvidia.Software.UpdaterType owned by the Item Updater */
+class ItemUpdaterType : public UpdaterTypeInherit
+{
+  public:
+    /** @brief Constructor
+     *
+     *  @param[in] bus - Bus to attach to
+     *  @param[in] objPath - D-Bus object path
+     *  @param[in] recovery - true for a recovery Item Updater
+     */
+    ItemUpdaterType(sdbusplus::bus_t& bus, const std::string& objPath,
+                    bool recovery) :
+        UpdaterTypeInherit(bus, objPath.c_str(), action::defer_emit)
+    {
+        type(recovery ? Types::Recovery : Types::Standard);
+        emit_object_added();
+    }
 };
 
 /**

@@ -27,7 +27,11 @@
 #include <string>
 #include <vector>
 
+using ::testing::_;
+using ::testing::AnyNumber;
 using ::testing::NiceMock;
+using ::testing::Sequence;
+using ::testing::StrEq;
 using namespace nvidia::software::updater;
 
 namespace
@@ -204,6 +208,7 @@ class TestableItemUpdater : public BaseItemUpdater
     using BaseItemUpdater::onReqActivationChangedMsg;
     using BaseItemUpdater::pathIsValidDevice;
     using BaseItemUpdater::updateAllTogether;
+    using BaseItemUpdater::updaterTypes;
     using BaseItemUpdater::validateTarget;
     using BaseItemUpdater::versions;
 
@@ -282,6 +287,17 @@ class TestableItemUpdater : public BaseItemUpdater
     std::size_t activationMatchCount() const
     {
         return activationMatches.size();
+    }
+};
+
+class RecoveryTestableItemUpdater : public TestableItemUpdater
+{
+  public:
+    using TestableItemUpdater::TestableItemUpdater;
+
+    bool isRecovery() const override
+    {
+        return true;
     }
 };
 
@@ -457,6 +473,32 @@ class BaseUpdaterControllerTest : public testing::Test
   protected:
     NiceMock<sdbusplus::SdBusMock> sdbusMock;
     sdbusplus::bus_t bus = sdbusplus::get_mocked_new(&sdbusMock);
+
+    // UpdaterType is exported and announced at objPath before the Version.
+    void expectUpdaterTypeExported(const std::string& objPath)
+    {
+        EXPECT_CALL(sdbusMock, sd_bus_add_object_vtable(_, _, _, _, _, _))
+            .Times(AnyNumber());
+        EXPECT_CALL(sdbusMock, sd_bus_emit_object_added(_, _))
+            .Times(AnyNumber());
+        Sequence seq;
+        EXPECT_CALL(sdbusMock,
+                    sd_bus_add_object_vtable(_, _, StrEq(objPath),
+                                             StrEq("com.nvidia.Software."
+                                                   "UpdaterType"),
+                                             _, _))
+            .InSequence(seq)
+            .RetiresOnSaturation();
+        EXPECT_CALL(sdbusMock, sd_bus_emit_object_added(_, StrEq(objPath)))
+            .InSequence(seq)
+            .RetiresOnSaturation();
+        EXPECT_CALL(sdbusMock,
+                    sd_bus_add_object_vtable(
+                        _, _, StrEq(objPath),
+                        StrEq("xyz.openbmc_project.Common.UUID"), _, _))
+            .InSequence(seq)
+            .RetiresOnSaturation();
+    }
 };
 
 } // namespace
@@ -590,6 +632,54 @@ TEST_F(BaseUpdaterControllerTest,
 
     updater.erase("Version123");
     EXPECT_EQ(updater.versionCount(), 0u);
+}
+
+TEST_F(BaseUpdaterControllerTest, CreateSoftwareObjectPublishesUpdaterType)
+{
+    TestableItemUpdater updater(bus);
+    const std::string objPath = std::string(SOFTWARE_OBJPATH) + "/Version123";
+    expectUpdaterTypeExported(objPath);
+
+    updater.createSoftwareObject("/xyz/openbmc_project/inventory/gpu0",
+                                 "Version123");
+    ASSERT_TRUE(updater.updaterTypes.contains(objPath));
+    EXPECT_EQ(updater.updaterTypes.at(objPath)->type(),
+              ItemUpdaterType::Types::Standard);
+}
+
+TEST_F(BaseUpdaterControllerTest, RecoveryUpdaterPublishesRecoveryType)
+{
+    RecoveryTestableItemUpdater updater(bus);
+    const std::string objPath = std::string(SOFTWARE_OBJPATH) + "/Version123";
+    expectUpdaterTypeExported(objPath);
+
+    updater.createSoftwareObject("/xyz/openbmc_project/inventory/gpu0",
+                                 "Version123");
+    ASSERT_TRUE(updater.updaterTypes.contains(objPath));
+    EXPECT_EQ(updater.updaterTypes.at(objPath)->type(),
+              ItemUpdaterType::Types::Recovery);
+}
+
+TEST_F(BaseUpdaterControllerTest, UpdaterTypeOutlivesVersionReplacement)
+{
+    RecoveryTestableItemUpdater updater(bus);
+    const std::string objPath = std::string(SOFTWARE_OBJPATH) + "/Version123";
+
+    updater.createSoftwareObject("/xyz/openbmc_project/inventory/gpu0",
+                                 "Version123");
+    const auto* published = updater.updaterTypes.at(objPath).get();
+
+    // An update erases and recreates the Version at the same path.
+    updater.erase("Version123");
+    EXPECT_EQ(updater.versionCount(), 0u);
+    ASSERT_TRUE(updater.updaterTypes.contains(objPath));
+
+    EXPECT_EQ(updater.initiateUpdateImage(objPath, "/tmp/image.bin",
+                                          "Version123", "Version123", "uuid-1"),
+              0);
+    EXPECT_EQ(updater.updaterTypes.size(), 1u);
+    EXPECT_EQ(updater.updaterTypes.at(objPath).get(), published);
+    EXPECT_EQ(published->type(), ItemUpdaterType::Types::Recovery);
 }
 
 TEST_F(BaseUpdaterControllerTest, EraseIgnoresMissingVersion)

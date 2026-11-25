@@ -85,6 +85,12 @@ class USBDFURecovery : public BaseItemUpdater
         return false;
     }
 
+    /** @brief Recovery item updater: no activation step is pending */
+    bool isRecovery() const override
+    {
+        return true;
+    }
+
     /**
      * @brief Watch every component subdirectory of the package.
      *

@@ -123,6 +123,12 @@ class NVLinkManagementNICRecoveryUpdater : public BaseItemUpdater
     {
         return false;
     }
+
+    /** @brief Recovery item updater: no activation step is pending */
+    bool isRecovery() const override
+    {
+        return true;
+    }
 };
 
 } // namespace updater

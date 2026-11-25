@@ -331,6 +331,11 @@ std::unique_ptr<Version> BaseItemUpdater::createVersion(
     auto pair = deviceIds.find(uniqueIdentifier);
     std::string model = get<0>(pair->second);
     std::string manufacturer = get<1>(pair->second);
+    if (!updaterTypes.contains(objPath))
+    {
+        updaterTypes.emplace(objPath, std::make_unique<ItemUpdaterType>(
+                                          bus, objPath, isRecovery()));
+    }
     auto versionPtr = std::make_unique<Version>(
         bus, versionString, objPath, uniqueIdentifier, versionId, filePath,
         activationStatus, model, manufacturer,

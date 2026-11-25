@@ -213,6 +213,17 @@ class ItemUpdaterUtils
     }
 
     /**
+     * @brief Whether this item updater recovers a device in recovery mode,
+     *        published as com.nvidia.Software.UpdaterType by the Item Updater
+     *
+     * @return bool - true for recovery item updaters
+     */
+    virtual bool isRecovery() const
+    {
+        return false;
+    }
+
+    /**
      * @brief Whether the device is flashed by this activation
      *
      * @param inventoryPath - inventory path of the device

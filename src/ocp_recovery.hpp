@@ -125,6 +125,12 @@ class OCPRecovery : public BaseItemUpdater
         return false; // default is supported
     }
 
+    /** @brief Recovery item updater: no activation step is pending */
+    bool isRecovery() const override
+    {
+        return true;
+    }
+
     /**
      * @brief Get the Paths To Monitor object
      *

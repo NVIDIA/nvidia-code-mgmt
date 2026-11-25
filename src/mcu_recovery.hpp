@@ -145,6 +145,12 @@ class MCURecovery : public BaseItemUpdater
     {
         return false; // default is supported
     }
+
+    /** @brief Recovery item updater: no activation step is pending */
+    bool isRecovery() const override
+    {
+        return true;
+    }
 };
 
 } // namespace updater

@@ -627,6 +627,9 @@ class BaseItemUpdater :
 
     std::map<std::string, std::unique_ptr<Version>> versions;
 
+    /** @brief UpdaterType per software object path; never erased */
+    std::map<std::string, std::unique_ptr<ItemUpdaterType>> updaterTypes;
+
     std::vector<sdbusplus::bus::match_t> deviceMatches;
 
     std::map<std::string, std::tuple<std::string, std::string, std::string>>
