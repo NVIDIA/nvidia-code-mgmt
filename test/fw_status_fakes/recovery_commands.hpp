@@ -1,7 +1,9 @@
 #pragma once
 
+#include <cerrno>
 #include <deque>
 #include <string>
+#include <system_error>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -14,6 +16,8 @@ struct StatusReply
     bool success = true;
     std::vector<uint8_t> output{};
     std::string error{};
+    /** Throw as the real command does when /dev/i2c-<bus> cannot be opened. */
+    bool throwOpenError = false;
 };
 
 inline std::deque<StatusReply> statusReplies{};
@@ -43,7 +47,8 @@ namespace recovery_tool::recovery_commands
 class OCPRecoveryCommands
 {
   public:
-    OCPRecoveryCommands(int busAddr, int slaveAddr, bool verbose, bool emul)
+    OCPRecoveryCommands(int busAddr, int slaveAddr, bool verbose, bool emul) :
+        busAddress(busAddr)
     {
         test::fw_status_fake_ocp::constructors.emplace_back(busAddr, slaveAddr,
                                                             verbose, emul);
@@ -63,8 +68,17 @@ class OCPRecoveryCommands
 
         auto reply = std::move(test::fw_status_fake_ocp::statusReplies.front());
         test::fw_status_fake_ocp::statusReplies.pop_front();
+        if (reply.throwOpenError)
+        {
+            throw std::system_error(ENOENT, std::generic_category(),
+                                    "Failed to open I2C adapter /dev/i2c-" +
+                                        std::to_string(busAddress));
+        }
         return {reply.success, std::move(reply.output), std::move(reply.error)};
     }
+
+  private:
+    int busAddress;
 };
 
 } // namespace recovery_tool::recovery_commands

@@ -1762,6 +1762,58 @@ TEST_F(FWStatusResourceTest, GPUCoversAllUpdateHealthStatesAndRecoveryCallback)
                  sdbusplus::exception_t);
 }
 
+TEST_F(FWStatusResourceTest, GPUMissingI2CAdapterReportsDeviceNotAccessible)
+{
+    // A GPU behind an I2C-over-USB bridge (SMA): healthy and enumerated.
+    const std::string gpuPath =
+        "/au/com/codeconstruct/mctp1/networks/1/endpoints/11";
+    test::fw_status_fake_dbus::setProperty(gpuPath, mctpEndpointIntfName, "EID",
+                                           static_cast<uint8_t>(11));
+    GpuResource gpu(bus, "/xyz/openbmc_project/software/gpu-behind-sma",
+                    "/xyz/openbmc_project/state/chassis/gpu-behind-sma", "", 70,
+                    0x69, 11, 10, "/xyz/openbmc_project/software/info-sma");
+    static_cast<BaseResource&>(gpu).updateHealth();
+    ASSERT_EQ(gpu.health(), HealthServer::HealthType::OK);
+    ASSERT_EQ(gpu.state(), OperationalStatusServer::StateType::Enabled);
+
+    // The SMA enters recovery: the GPU endpoint is removed and /dev/i2c-70 is
+    // gone, so the status read throws while opening the adapter. The stale
+    // OK/Enabled must be replaced, and the exception must not escape.
+    gpu.mctpObjectPath.clear();
+    test::fw_status_fake_ocp::pushStatusReply({.throwOpenError = true});
+    EXPECT_NO_THROW(static_cast<BaseResource&>(gpu).updateHealth());
+    EXPECT_EQ(gpu.health(), HealthServer::HealthType::Critical);
+    EXPECT_EQ(gpu.state(),
+              OperationalStatusServer::StateType::UnavailableOffline);
+    EXPECT_EQ(gpu.bootStatus->bootStatus(), std::vector<uint8_t>{0});
+    ASSERT_NE(gpu.inforomResource, nullptr);
+    EXPECT_EQ(gpu.inforomResource->health(),
+              HealthServer::HealthType::Critical);
+    EXPECT_EQ(gpu.inforomResource->state(),
+              OperationalStatusServer::StateType::UnavailableOffline);
+
+    // The SMA is back but the GPU endpoint is not: the read works again and
+    // the existing "healthy without MCTP" state is reported.
+    test::fw_status_fake_ocp::pushStatusReply(
+        {.success = true,
+         .output = {0x00, static_cast<uint8_t>(
+                              recovery_tool::DeviceStatus::DeviceHealthy)},
+         .error = ""});
+    static_cast<BaseResource&>(gpu).updateHealth();
+    EXPECT_EQ(gpu.health(), HealthServer::HealthType::Critical);
+    EXPECT_EQ(gpu.state(), OperationalStatusServer::StateType::Degraded);
+
+    // A GPU that was never enumerated and has no adapter is Absent.
+    test::fw_status_fake_dbus::reset();
+    GpuResource neverSeen(bus, "/xyz/openbmc_project/software/gpu-never-seen",
+                          "/xyz/openbmc_project/state/chassis/gpu-never-seen",
+                          "", 71, 0x69, 21, 20, "");
+    test::fw_status_fake_ocp::pushStatusReply({.throwOpenError = true});
+    EXPECT_NO_THROW(static_cast<BaseResource&>(neverSeen).updateHealth());
+    EXPECT_EQ(neverSeen.health(), HealthServer::HealthType::Critical);
+    EXPECT_EQ(neverSeen.state(), OperationalStatusServer::StateType::Absent);
+}
+
 TEST_F(FWStatusResourceTest, GPUCoversPowerOffRecoveryImageAndSmaFalseBranches)
 {
     test::fw_status_fake_dbus::managedObjects["/au/com/codeconstruct/mctp1/"

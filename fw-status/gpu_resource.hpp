@@ -19,8 +19,13 @@
 #include "recovery_commands.hpp"
 #include "recoverytool_utils.hpp"
 
+#include <cstdint>
+#include <exception>
 #include <format>
 #include <memory>
+#include <string>
+#include <tuple>
+#include <vector>
 
 /**@class GpuResource
  *
@@ -219,8 +224,23 @@ class GpuResource : public MCTPDiscoveryResource
             return;
         }
 
-        const auto& [ret, output, errorMsg] =
-            ocpRecoveryCommands->getDeviceStatusCommand();
+        bool ret = false;
+        std::vector<uint8_t> output;
+        std::string errorMsg;
+        try
+        {
+            std::tie(ret, output, errorMsg) =
+                ocpRecoveryCommands->getDeviceStatusCommand();
+        }
+        catch (const std::exception& e)
+        {
+            // The I2C adapter is opened before the command's own error
+            // handling, so a missing adapter throws. That is the normal case
+            // for a GPU behind an I2C-over-USB bridge (SMA) that is in
+            // recovery or disconnected. Report the device as not accessible
+            // instead of keeping the previous Health/State.
+            errorMsg = e.what();
+        }
 
         if (!ret)
         {
