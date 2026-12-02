@@ -187,7 +187,7 @@ std::vector<std::string> getOrderedImagePaths(const std::string& basePath)
     lg2::info("Expected {COUNT} components in flash order", "COUNT",
               componentMap.size());
 
-    // PLDM extracts components to directories named with decimal component IDs
+    // Components are staged in directories named with decimal component IDs
     // e.g., component 0x205 → directory "517"
     for (size_t i = 0; i < componentMap.size(); i++)
     {

@@ -4,9 +4,6 @@
 
 #include "base_item_updater.hpp"
 
-#include <filesystem>
-#include <sstream>
-
 namespace nvidia
 {
 namespace software
@@ -112,51 +109,6 @@ class OCPRecovery : public BaseItemUpdater
     {
         return true;
     }
-
-    /**
-     * @brief Get the Paths To Monitor object
-     *
-     * @return std::vector<std::filesystem::path>
-     */
-    virtual std::vector<std::filesystem::path>
-        getPathsToMonitor() const override
-    {
-        std::vector<std::filesystem::path> pathsToMonitor{};
-        for (const auto& [uuid, _] : deviceIds)
-        {
-            std::filesystem::path basePathToWatch(getImageUploadDir());
-            basePathToWatch /= uuid;
-            std::filesystem::path fspPathToWatch =
-                basePathToWatch / GPU_OCP_FSP_COMP_ID;
-            std::filesystem::path buildInfoPathToWatch =
-                basePathToWatch / GPU_OCP_BUILD_INFO_COMP_ID;
-            std::filesystem::path oobPathToWatch =
-                basePathToWatch / GPU_OCP_OOBHUB_COMP_ID;
-            std::filesystem::path fspRtPathToWatch =
-                basePathToWatch / GPU_OCP_FSP_RT_COMP_ID;
-            // Order: FSP FMC (0), BUILD_INFO (1), OOBHUB (2), FSP RT (3)
-            pathsToMonitor.push_back(fspPathToWatch);
-            pathsToMonitor.push_back(buildInfoPathToWatch);
-            pathsToMonitor.push_back(oobPathToWatch);
-            pathsToMonitor.push_back(fspRtPathToWatch);
-        }
-        if (pathsToMonitor.size() < 1)
-        {
-            // Fail
-            throw std::runtime_error("No " + getName() + " to monitor");
-        }
-        return pathsToMonitor;
-    }
-
-    /**
-     * @brief Process images,
-     *          1) Creates Unique ID for dbus object
-     *          2) calls initiates update
-     *
-     * @param filePath
-     * @return int
-     */
-    virtual int processImage(std::filesystem::path& filePath) override;
 };
 
 } // namespace updater

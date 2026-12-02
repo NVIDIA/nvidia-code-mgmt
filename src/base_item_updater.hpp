@@ -34,8 +34,6 @@ namespace software
 {
 namespace updater
 {
-namespace Server = sdbusplus::xyz::openbmc_project::Software::server;
-using NSActivation = Server::Activation;
 
 /**
  * @brief Supported model of a recovery updater from the RecoveryPackages
@@ -123,38 +121,6 @@ class BaseItemUpdater : public DBUSUtils
     }
 
     /**
-     * @brief Intiates the image update
-     *
-     * @param objPath
-     * @param filePath
-     * @param versionId
-     * @param versionStr
-     * @param uniqueIdentifier
-     * @return int
-     */
-    virtual int initiateUpdateImage(const std::string& objPath,
-                                    const std::string& filePath,
-                                    const std::string& versionId,
-                                    const std::string& versionStr,
-                                    const std::string& uniqueIdentifier);
-
-    /**
-     * @brief Create a Version object
-     *
-     * @param objPath
-     * @param versionId
-     * @param versionString
-     * @param uniqueIdentifier
-     * @param filePath
-     * @param activationStatus
-     * @return std::unique_ptr<Version>
-     */
-    std::unique_ptr<Version> createVersion(
-        const std::string& objPath, const std::string& versionId,
-        const std::string& versionString, const std::string& uniqueIdentifier,
-        const std::string& filePath, const Version::Status& activationStatus);
-
-    /**
      * @brief Get the Image Upload Dir object
      *
      * @return std::string
@@ -163,52 +129,15 @@ class BaseItemUpdater : public DBUSUtils
     {
         return IMG_UPLOAD_DIR_BASE + getName() + "/";
     }
-    /**
-     * @brief Get the Image Upload Dir object
-     *
-     * @return std::string
-     */
-    virtual void cleanupImageUploadDir(const std::filesystem::path& path,
-                                       Version* version) const
+    /** @brief Remove a staged image file or directory tree */
+    virtual void cleanupImageUploadDir(const std::filesystem::path& path) const
     {
         std::error_code ec;
-        if (std::filesystem::is_directory(path, ec))
+        std::filesystem::remove_all(path, ec);
+        if (ec)
         {
-            // Recursively remove every staged image file so that components
-            // left behind by a previous, failed, or incomplete update are not
-            // mistaken for part of the current one. Only regular files are
-            // deleted; the directory tree is kept intact so the inotify watches
-            // (bound to directory inodes) registered at startup keep working.
-            std::filesystem::recursive_directory_iterator it(
-                path,
-                std::filesystem::directory_options::skip_permission_denied, ec);
-            const std::filesystem::recursive_directory_iterator end;
-            for (; !ec && it != end; it.increment(ec))
-            {
-                std::error_code fileEc;
-                if (std::filesystem::is_regular_file(it->path(), fileEc) &&
-                    !fileEc)
-                {
-                    std::error_code rmEc;
-                    std::filesystem::remove(it->path(), rmEc);
-                    if (rmEc)
-                    {
-                        lg2::error(
-                            "Failed to remove staged image {FILE}: {ERR}",
-                            "FILE", it->path().string(), "ERR", rmEc.message());
-                    }
-                }
-            }
-            version->path(version->path() + "/na.img");
-        }
-        else
-        {
-            std::filesystem::remove(path, ec);
-            if (ec)
-            {
-                lg2::error("Failed to remove staged image {FILE}: {ERR}",
-                           "FILE", path.string(), "ERR", ec.message());
-            }
+            lg2::error("Failed to remove staged image {FILE}: {ERR}", "FILE",
+                       path.string(), "ERR", ec.message());
         }
     }
     /**
@@ -238,27 +167,6 @@ class BaseItemUpdater : public DBUSUtils
     virtual bool updateAllTogether() const
     {
         return updateTogether;
-    }
-    /**
-     * @brief Get the Paths To Monitor object
-     *
-     * @return std::vector<std::filesystem::path>
-     */
-    virtual std::vector<std::filesystem::path> getPathsToMonitor() const
-    {
-        std::vector<std::filesystem::path> pathsToMonitor;
-        for (const auto& [uuid, _] : deviceIds)
-        {
-            std::filesystem::path pathToWatch(getImageUploadDir());
-            pathToWatch /= uuid;
-            pathsToMonitor.push_back(pathToWatch);
-        }
-        if (pathsToMonitor.size() < 1)
-        {
-            // Fail
-            throw std::runtime_error("No " + getName() + " to monitor");
-        }
-        return pathsToMonitor;
     }
     /**
      * @brief Get the Item Updater Inventory Paths object
@@ -330,27 +238,10 @@ class BaseItemUpdater : public DBUSUtils
     }
 
     /**
-     * @brief Process images,
-     *          1) Creates Unique ID for dbus object
-     *          2) calls initiates update
-     *
-     * @param filePath
-     * @return int
-     */
-    virtual int processImage(std::filesystem::path& filePath);
-
-    /**
      * @brief Reads existing firmware and updates the devices
      *
      */
     void readExistingFirmWare();
-
-    /**
-     * @brief deletes version from dbus
-     *
-     * @param versionId
-     */
-    void erase(const std::string& versionId);
 
     /**
      * @brief Create a Software Object object
@@ -417,22 +308,6 @@ class BaseItemUpdater : public DBUSUtils
         getServiceArgs(const std::string& inventoryPath,
                        const std::string& imagePath, const std::string& version,
                        const TargetFilter& targetFilter) const = 0;
-    /**
-     * @brief Call back method when dbus activation change signal is received
-     *
-     * @param msg
-     */
-    void onReqActivationChangedMsg(sdbusplus::message::message& msg);
-
-    /**
-     * @brief Call back method when dbus activation change signal is received
-     *
-     * @param objPath
-     * @param properties
-     */
-    void onReqActivationChanged(const std::string& objPath,
-                                const Properties& properties);
-
     /**
      * @brief Get the Update Service With Args object
      *
@@ -601,6 +476,12 @@ class BaseItemUpdater : public DBUSUtils
         return getName();
     }
 
+    /** @brief The Inventory.Decorator.SKU the updater publishes, if any */
+    virtual std::string getSKU() const
+    {
+        return {};
+    }
+
     /**
      * @brief method to perform signature verification on the given image
      *
@@ -649,7 +530,6 @@ class BaseItemUpdater : public DBUSUtils
 
     std::string busName;
     std::string serviceName;
-    std::vector<sdbusplus::bus::match_t> activationMatches;
     std::string inventoryIface;
     bool updateTogether;
     std::unique_ptr<sdbusplus::bus::match_t> deviceIfacesAddedMatch;

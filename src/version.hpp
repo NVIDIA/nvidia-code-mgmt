@@ -18,9 +18,7 @@
 #pragma once
 
 #include "dbusutils.hpp"
-#include "xyz/openbmc_project/Common/FilePath/server.hpp"
 #include "xyz/openbmc_project/Common/UUID/server.hpp"
-#include "xyz/openbmc_project/Object/Delete/server.hpp"
 #include "xyz/openbmc_project/Software/ExtendedVersion/server.hpp"
 #include "xyz/openbmc_project/Software/Version/server.hpp"
 
@@ -33,13 +31,12 @@
 #include <sdbusplus/bus.hpp>
 #include <sdbusplus/server.hpp>
 #include <sdbusplus/timer.hpp>
-#include <xyz/openbmc_project/Common/FilePath/server.hpp>
 #include <xyz/openbmc_project/Inventory/Decorator/Asset/server.hpp>
 #include <xyz/openbmc_project/Inventory/Decorator/SKU/server.hpp>
 #include <xyz/openbmc_project/Software/Activation/server.hpp>
 #include <xyz/openbmc_project/Software/ActivationProgress/server.hpp>
 #include <xyz/openbmc_project/Software/Settings/server.hpp>
-#include <xyz/openbmc_project/Software/UpdatePolicy/server.hpp>
+#include <xyz/openbmc_project/Software/Update/server.hpp>
 
 #include <functional>
 #include <iostream>
@@ -71,8 +68,6 @@ namespace MatchRules = sdbusplus::bus::match::rules;
 
 namespace sdbusRule = sdbusplus::bus::match::rules;
 
-typedef std::function<void(std::string)> eraseFunc;
-
 using PropertyType = std::variant<std::string, bool>;
 
 using Properties = std::map<std::string, PropertyType>;
@@ -84,14 +79,8 @@ using VersionInherit = sdbusplus::server::object::object<
     sdbusplus::xyz::openbmc_project::Common::server::UUID,
     sdbusplus::xyz::openbmc_project::Software::server::Activation,
     sdbusplus::xyz::openbmc_project::Software::server::ExtendedVersion,
-    sdbusplus::xyz::openbmc_project::Common::server::FilePath,
+    sdbusplus::xyz::openbmc_project::Software::server::Update,
     sdbusplus::com::nvidia::Software::server::UpdateTimeout>;
-
-using DeleteInherit = sdbusplus::server::object::object<
-    sdbusplus::xyz::openbmc_project::Object::server::Delete>;
-
-using UpdatePolicyInherit = sdbusplus::server::object::object<
-    sdbusplus::xyz::openbmc_project::Software::server::UpdatePolicy>;
 
 using SKUInherit = sdbusplus::server::object::object<
     sdbusplus::xyz::openbmc_project::Inventory::Decorator::server::SKU>;
@@ -182,60 +171,6 @@ class ActivationProgress : public ActivationProgressInherit
 };
 
 class BaseItemUpdater;
-class Version;
-class Delete;
-
-/**
- * @brief Delete dbus object
- * @author
- * @since Wed Aug 04 2021
- */
-class Delete : public DeleteInherit
-{
-  public:
-    /**
-     * @brief Construct a new Delete object
-     *
-     * @param bus
-     * @param path
-     * @param parent
-     */
-    Delete(sdbusplus::bus_t& bus, const std::string& path, Version& parent) :
-        DeleteInherit(bus, path.c_str(), action::emit_interface_added),
-        parent(parent)
-    {
-        // Empty
-    }
-
-    /**
-     * @brief delete
-     *
-     */
-    void delete_() override;
-
-  private:
-    Version& parent;
-};
-
-/**@class UpdatePolicy
- *
- *  Concrete implementation of xyz.openbmc_project.Software.UpdatePolicy D-Bus
- *  interface
- *
- */
-class UpdatePolicy : public UpdatePolicyInherit
-{
-  public:
-    /** @brief Constructor
-     *
-     *  @param[in] bus - Bus to attach to
-     *  @param[in] objPath - D-Bus object path
-     */
-    UpdatePolicy(sdbusplus::bus_t& bus, const std::string& objPath) :
-        UpdatePolicyInherit(bus, objPath.c_str(), action::emit_interface_added)
-
-    {}
-};
 
 /**@class DeviceSKU
  *
@@ -287,14 +222,12 @@ class Version : public VersionInherit, public DBUSUtils
     using Status = Activations;
     Version(sdbusplus::bus_t& bus, const std::string& versionString,
             const std::string& objPath, const std::string& uniqueId,
-            const std::string& versionId, const std::string& filePath,
-            const Status& activationStatus, const std::string& model,
-            const std::string& manufacturer, eraseFunc callback,
+            const std::string& model, const std::string& manufacturer,
             uint32_t timeoutSec, BaseItemUpdater* itemUpdaterUtils) :
         VersionInherit(bus, (objPath).c_str(),
                        VersionInherit::action::defer_emit),
-        DBUSUtils(bus), eraseCallback(callback), versionId(versionId),
-        objPath(objPath), model(model), manufacturer(manufacturer),
+        DBUSUtils(bus), objPath(objPath), uniqueId(uniqueId), model(model),
+        manufacturer(manufacturer),
         systemdSignals(
             bus,
             sdbusRule::type::signal() + sdbusRule::member("JobRemoved") +
@@ -305,15 +238,11 @@ class Version : public VersionInherit, public DBUSUtils
     {
         // Set properties.
         uuid(uniqueId);
-        path(filePath);
         extendedVersion(versionString);
-        activation(activationStatus);
+        activation(Status::Active, true);
         timeout(timeoutSec);
 
         activationProgress = nullptr;
-        updatePolicy = std::make_unique<UpdatePolicy>(bus, objPath);
-        updatePolicy->forceUpdate(true);
-        deleteObject = std::make_unique<Delete>(bus, objPath, *this);
         timer = nullptr;
         // Emit deferred signal.
         emit_object_added();
@@ -322,14 +251,13 @@ class Version : public VersionInherit, public DBUSUtils
     /** @brief Activation */
     using VersionInherit::activation;
 
-    /**
-     * @brief requestedActivation to initate the update
-     *
-     * @param value
-     * @return RequestedActivations
-     */
-    RequestedActivations
-        requestedActivation(RequestedActivations value) override;
+    sdbusplus::object_path
+        startUpdate(sdbusplus::message::unix_fd image,
+                    sdbusplus::common::xyz::openbmc_project::software::
+                        ApplyTime::RequestedApplyTimes applyTime,
+                    bool forceUpdate,
+                    std::vector<sdbusplus::object_path> targets,
+                    bool preUpdateValidation) override;
 
     /**
      * @brief Initates the activation
@@ -338,21 +266,6 @@ class Version : public VersionInherit, public DBUSUtils
      * @return Status
      */
     Status activation(Status value) override;
-
-    /**
-     * @brief Get the Version Id object
-     *
-     * @return const std::string&
-     */
-    const std::string& getVersionId() const
-    {
-        return versionId;
-    }
-
-  public:
-    std::unique_ptr<Delete> deleteObject;
-
-    eraseFunc eraseCallback;
 
   private:
     /**
@@ -497,9 +410,8 @@ class Version : public VersionInherit, public DBUSUtils
     bool reportsDeviceMessages(const std::string& inventoryPath) const;
 
   private:
-    std::string versionId;
-
     std::string objPath;
+    const std::string uniqueId; // staging dir name; UUID is writable
 
     std::string model;
 
@@ -519,11 +431,11 @@ class Version : public VersionInherit, public DBUSUtils
 
     std::unique_ptr<ActivationProgress> activationProgress;
 
-    std::unique_ptr<UpdatePolicy> updatePolicy;
+    std::string imagePath;
 
     BaseItemUpdater* itemUpdaterUtils;
 
-    TargetFilter targetFilter;
+    TargetFilter targetFilter{TargetFilterType::UpdateAll, {}};
     std::unique_ptr<sdbusplus::Timer> timer;
 };
 

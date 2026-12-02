@@ -16,19 +16,13 @@ namespace code_manager_main_test
 {
 
 inline testing::NiceMock<sdbusplus::SdBusMock> sharedSdbusMock;
-inline int processExistingImagesResult = 0;
-inline int startWatchingResult = 0;
-inline int processExistingImagesCalls = 0;
-inline int startWatchingCalls = 0;
+inline int eventLoopCalls = 0;
 inline bool failInstallAllocation = false;
 inline bool failEraseAllocation = false;
 
 void reset()
 {
-    processExistingImagesResult = 0;
-    startWatchingResult = 0;
-    processExistingImagesCalls = 0;
-    startWatchingCalls = 0;
+    eventLoopCalls = 0;
     failInstallAllocation = false;
     failEraseAllocation = false;
 }
@@ -46,30 +40,17 @@ inline sdbusplus::bus_t new_default_for_test()
 
 } // namespace sdbusplus::bus
 
-#define BaseController TestBaseController
 #define new_default new_default_for_test
 #define main code_manager_main_for_test
 #include "../src/main.cpp"
 #undef main
 #undef new_default
-#undef BaseController
 
-namespace nvidia::software::updater
+extern "C" int __wrap_sd_event_loop(sd_event*)
 {
-
-int TestBaseController::processExistingImages()
-{
-    ++::code_manager_main_test::processExistingImagesCalls;
-    return ::code_manager_main_test::processExistingImagesResult;
+    ++::code_manager_main_test::eventLoopCalls;
+    return 0;
 }
-
-int TestBaseController::startWatching(sdbusplus::bus_t&, sd_event*)
-{
-    ++::code_manager_main_test::startWatchingCalls;
-    return ::code_manager_main_test::startWatchingResult;
-}
-
-} // namespace nvidia::software::updater
 
 namespace code_manager_main_test
 {
@@ -169,8 +150,7 @@ TEST_F(CodeManagerMainTest, DebugTokenInstallReturnsSuccess)
                     const_cast<char*>("DebugTokenInstall"), nullptr};
 
     EXPECT_EQ(code_manager_main_for_test(3, argv), 0);
-    EXPECT_EQ(code_manager_main_test::processExistingImagesCalls, 1);
-    EXPECT_EQ(code_manager_main_test::startWatchingCalls, 1);
+    EXPECT_EQ(code_manager_main_test::eventLoopCalls, 1);
 }
 
 TEST_F(CodeManagerMainTest, ParsesTargetModelAndNoStripInHarness)
@@ -186,8 +166,7 @@ TEST_F(CodeManagerMainTest, ParsesTargetModelAndNoStripInHarness)
                     nullptr};
 
     EXPECT_EQ(code_manager_main_for_test(8, argv), 0);
-    EXPECT_EQ(code_manager_main_test::processExistingImagesCalls, 1);
-    EXPECT_EQ(code_manager_main_test::startWatchingCalls, 1);
+    EXPECT_EQ(code_manager_main_test::eventLoopCalls, 1);
 }
 
 TEST_F(CodeManagerMainTest, DebugTokenEraseReturnsSuccess)
@@ -196,8 +175,7 @@ TEST_F(CodeManagerMainTest, DebugTokenEraseReturnsSuccess)
                     const_cast<char*>("DebugTokenErase"), nullptr};
 
     EXPECT_EQ(code_manager_main_for_test(3, argv), 0);
-    EXPECT_EQ(code_manager_main_test::processExistingImagesCalls, 1);
-    EXPECT_EQ(code_manager_main_test::startWatchingCalls, 1);
+    EXPECT_EQ(code_manager_main_test::eventLoopCalls, 1);
 }
 
 TEST_F(CodeManagerMainTest, RequestNameFailureReturnsMinusOne)
@@ -210,20 +188,7 @@ TEST_F(CodeManagerMainTest, RequestNameFailureReturnsMinusOne)
                     const_cast<char*>("DebugTokenInstall"), nullptr};
 
     EXPECT_EQ(code_manager_main_for_test(3, argv), -1);
-    EXPECT_EQ(code_manager_main_test::processExistingImagesCalls, 0);
-    EXPECT_EQ(code_manager_main_test::startWatchingCalls, 0);
-}
-
-TEST_F(CodeManagerMainTest, ProcessExistingImagesFailureReturnsMinusOne)
-{
-    code_manager_main_test::processExistingImagesResult = 1;
-
-    char* argv[] = {const_cast<char*>("code-manager"), const_cast<char*>("-u"),
-                    const_cast<char*>("DebugTokenInstall"), nullptr};
-
-    EXPECT_EQ(code_manager_main_for_test(3, argv), -1);
-    EXPECT_EQ(code_manager_main_test::processExistingImagesCalls, 1);
-    EXPECT_EQ(code_manager_main_test::startWatchingCalls, 0);
+    EXPECT_EQ(code_manager_main_test::eventLoopCalls, 0);
 }
 
 TEST_F(CodeManagerMainTest, DebugTokenInstallAllocationFailureExits)
@@ -236,16 +201,4 @@ TEST_F(CodeManagerMainTest, DebugTokenEraseAllocationFailureExits)
 {
     EXPECT_EXIT(code_manager_main_test::runEraseAllocationFailureMain(),
                 ::testing::ExitedWithCode(EXIT_FAILURE), ".*");
-}
-
-TEST_F(CodeManagerMainTest, StartWatchingFailureReturnsMinusOne)
-{
-    code_manager_main_test::startWatchingResult = -1;
-
-    char* argv[] = {const_cast<char*>("code-manager"), const_cast<char*>("-u"),
-                    const_cast<char*>("DebugTokenInstall"), nullptr};
-
-    EXPECT_EQ(code_manager_main_for_test(3, argv), -1);
-    EXPECT_EQ(code_manager_main_test::processExistingImagesCalls, 1);
-    EXPECT_EQ(code_manager_main_test::startWatchingCalls, 1);
 }

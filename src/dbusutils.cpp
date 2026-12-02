@@ -17,7 +17,6 @@
 
 #include "base_item_updater.hpp"
 #include "em_recovery_config.hpp"
-#include "watch.hpp"
 
 #include <openssl/sha.h>
 #include <stdio.h>

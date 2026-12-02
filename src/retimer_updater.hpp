@@ -153,7 +153,7 @@ class ReTimerItemUpdater : public BaseItemUpdater
      *
      * @return std::string
      */
-    std::string getSKU() const;
+    std::string getSKU() const override;
 
     /**
      * @brief Get the Manufacturer object

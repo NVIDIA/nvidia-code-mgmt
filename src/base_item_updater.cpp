@@ -18,7 +18,6 @@
 #include "base_item_updater.hpp"
 
 #include "dbusutils.hpp"
-#include "watch.hpp"
 
 #include <openssl/sha.h>
 #include <stdio.h>
@@ -34,7 +33,6 @@
 #include <algorithm>
 #include <cstring>
 #include <experimental/any>
-#include <filesystem>
 #include <iostream>
 #include <map>
 #include <string>
@@ -49,40 +47,6 @@ namespace updater
 
 using namespace phosphor::logging;
 namespace LoggingServer = sdbusplus::xyz::openbmc_project::Logging::server;
-
-int BaseItemUpdater::processImage(std::filesystem::path& filePath)
-{
-    // Compute id
-    std::string uniqueIdentifier = filePath.parent_path().string();
-    boost::replace_all(uniqueIdentifier, getImageUploadDir(), "");
-    auto id = getIdProperty(uniqueIdentifier);
-    if (id == "")
-    {
-        std::cerr << "\n Version ID not found ";
-        return -1;
-    }
-    auto objPath = std::string{SOFTWARE_OBJPATH} + '/' + id;
-    return initiateUpdateImage(objPath, filePath.string(), filePath.stem(), id,
-                               uniqueIdentifier);
-}
-
-void BaseItemUpdater::erase(const std::string& versionId)
-{
-    auto it = versions.find(versionId);
-    if (it == versions.end())
-    {
-        log<level::ERR>(("Error: Failed to find version " + versionId +
-                         " in item updater versions map."
-                         " Unable to remove.")
-                            .c_str());
-    }
-    else
-    {
-        (*(it->second)).deleteObject.reset(nullptr);
-
-        versions.erase(it);
-    }
-}
 
 void BaseItemUpdater::readDeviceDetails(std::string& p)
 {
@@ -135,13 +99,16 @@ void BaseItemUpdater::createSoftwareObject(const std::string& inventoryPath,
             std::cerr << "\nUUID  found " << uuid << " " << model << " "
                       << manufacturer << "\n";
         }
-        std::filesystem::path imageDirPath = getImageUploadDir();
-        imageDirPath /= uuid;
-        imageDirPath /= "na.img";
-        auto status = Version::Status::Active;
+        const auto& [cfgModel, cfgManufacturer, _] = deviceIds.at(uuid);
+        if (!updaterTypes.contains(objPath))
+        {
+            updaterTypes.emplace(objPath, std::make_unique<ItemUpdaterType>(
+                                              bus, objPath, isRecovery()));
+        }
         // Create a new object for running Device inventory
-        auto versionPtr = createVersion(objPath, versionId, deviceVersion, uuid,
-                                        imageDirPath.string(), status);
+        auto versionPtr = std::make_unique<Version>(
+            bus, deviceVersion, objPath, uuid, cfgModel, cfgManufacturer,
+            getTimeout(), this);
         // Add to Version list
         versions.insert(std::make_pair(versionId, std::move(versionPtr)));
     }
@@ -223,100 +190,6 @@ void BaseItemUpdater::onInventoryChanged(const std::string& devicePath,
             return;
         }
     }
-}
-int BaseItemUpdater::initiateUpdateImage(const std::string& objPath,
-                                         const std::string& filePath,
-                                         const std::string& versionStr,
-                                         const std::string& versionId,
-                                         const std::string& uniqueIdentifier)
-{
-    auto it = versions.find(versionId);
-    if (it != versions.end())
-    {
-        if (it->second->activation() == Version::Status::Activating)
-        {
-            log<level::INFO>("Software activation is in progress",
-                             entry("VERSION_ID=%s", versionId.c_str()));
-            return -1;
-        }
-        erase(versionId); // remove
-    }
-    else
-    {
-        activationMatches.emplace_back(
-            bus, MatchRules::propertiesChanged(objPath, ACTIVATE_INTERFACE),
-            std::bind(&BaseItemUpdater::onReqActivationChangedMsg, this,
-                      std::placeholders::_1));
-    }
-    // delete the activation interface and create again
-    // so that PLDMD will identify
-    auto status = Version::Status::Ready;
-    // Create Version
-    auto versionPtr = createVersion(objPath, versionId, versionStr,
-                                    uniqueIdentifier, filePath, status);
-
-    versions.insert(std::make_pair(versionId, std::move(versionPtr)));
-    return 0;
-}
-
-void BaseItemUpdater::onReqActivationChangedMsg(
-    sdbusplus::message::message& msg)
-{
-    using Interface = std::string;
-    Interface interface;
-    Properties properties;
-    std::string objPath = msg.get_path();
-
-    msg.read(interface, properties);
-    onReqActivationChanged(objPath, properties);
-}
-
-void BaseItemUpdater::onReqActivationChanged(const std::string& objPath,
-                                             const Properties& properties)
-{
-
-    std::optional<std::string> reqActivation;
-    auto p = properties.find("RequestedActivation");
-    if (p != properties.end())
-    {
-        reqActivation = std::get<std::string>(p->second);
-    }
-    if (reqActivation.has_value())
-    {
-        if (NSActivation::convertRequestedActivationsFromString(
-                *reqActivation) == NSActivation::RequestedActivations::Active)
-        {
-            std::string versionId = std::filesystem::path(objPath).filename();
-            auto it = versions.find(versionId);
-            if (it != versions.end())
-            {
-                (*(it->second))
-                    .requestedActivation(Version::RequestedActivations::Active);
-            }
-        }
-    }
-}
-
-std::unique_ptr<Version> BaseItemUpdater::createVersion(
-    const std::string& objPath, const std::string& versionId,
-    const std::string& versionString, const std::string& uniqueIdentifier,
-    const std::string& filePath, const Version::Status& activationStatus)
-{
-    auto pair = deviceIds.find(uniqueIdentifier);
-    std::string model = get<0>(pair->second);
-    std::string manufacturer = get<1>(pair->second);
-    if (!updaterTypes.contains(objPath))
-    {
-        updaterTypes.emplace(objPath, std::make_unique<ItemUpdaterType>(
-                                          bus, objPath, isRecovery()));
-    }
-    auto versionPtr = std::make_unique<Version>(
-        bus, versionString, objPath, uniqueIdentifier, versionId, filePath,
-        activationStatus, model, manufacturer,
-        std::bind(&BaseItemUpdater::erase, this, std::placeholders::_1),
-        getTimeout(), this);
-
-    return versionPtr;
 }
 using DbusVariant = std::variant<std::string, bool, uint8_t, uint16_t, int16_t,
                                  uint32_t, int32_t, uint64_t, int64_t, double>;

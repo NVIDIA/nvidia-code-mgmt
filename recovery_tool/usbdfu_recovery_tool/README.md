@@ -407,7 +407,7 @@ The recovery PLDM package (`.fwpkg`) carries the whole recovery kit, the same
 way the USB RCM recovery package carries its components: one component per
 preliminary bundle stage, then the SPI image. Bundle and image therefore always
 match, and nothing firmware-related has to be baked into the BMC image. PLDM
-extracts every component to
+hands the package to the item-updater, which stages every component in
 `<IMG_UPLOAD_DIR>/USBDFURecovery/<UUID>/<component id, decimal>/<file>`; the
 worker sends them in the order below. The table is defined once in
 `recovery_tool/common/usbdfu_components.hpp` and must match the package
@@ -543,9 +543,9 @@ terminates the running `dfu-util`, and the task fails with a timeout message.
 
 When deployed with the `com.Nvidia.USBDFURecovery.Updater` service, the recovery
 can be triggered via the Redfish UpdateService by POSTing the USB DFU recovery
-`.fwpkg` package. The PLDM daemon extracts every component to
-`<IMG_UPLOAD_DIR>/USBDFURecovery/<UUID>/<component id>/<file>`; the item-updater
-watches those directories and, on activation, starts
+`.fwpkg` package. The PLDM daemon hands the package to the item-updater, which
+stages every component in
+`<IMG_UPLOAD_DIR>/USBDFURecovery/<UUID>/<component id>/<file>` and starts
 `usb-dfu-recovery@<escaped UUID directory>.service`. That unit runs
 
 ```text

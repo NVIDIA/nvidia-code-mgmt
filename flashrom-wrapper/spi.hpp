@@ -16,6 +16,7 @@
 #include <xyz/openbmc_project/Software/ApplyTime/server.hpp>
 #include <xyz/openbmc_project/Software/Update/server.hpp>
 
+#include <deque>
 #include <exception>
 #include <filesystem>
 #include <fstream>

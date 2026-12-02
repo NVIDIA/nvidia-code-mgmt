@@ -20,9 +20,6 @@
 
 #include "base_item_updater.hpp"
 
-#include <filesystem>
-#include <sstream>
-
 namespace nvidia
 {
 namespace software
@@ -138,88 +135,6 @@ class USBRCMRecovery : public BaseItemUpdater
     bool isRecovery() const override
     {
         return true;
-    }
-
-    /**
-     * @brief Get the paths to monitor for inotify
-     * @details USB RCM watches each component subdirectory for file writes
-     *          PLDM extracts components to: UUID/2/, UUID/517/, UUID/516/, etc.
-     *
-     * @return std::vector<std::filesystem::path> Paths to watch
-     */
-    virtual std::vector<std::filesystem::path>
-        getPathsToMonitor() const override
-    {
-        std::vector<std::filesystem::path> pathsToMonitor{};
-
-        static const std::vector<uint16_t> componentIds = {
-            0x2, 0x3, 0x205, 0x204, 0x206, 0x207, 0x208, 0x209, 0x20A};
-
-        for (const auto& [uuid, _] : deviceIds)
-        {
-            std::filesystem::path basePathToWatch(getImageUploadDir());
-            basePathToWatch /= uuid;
-
-            // Watch each component subdirectory where PLDM extracts files
-            for (const auto& compId : componentIds)
-            {
-                std::filesystem::path componentPath = basePathToWatch;
-                componentPath /=
-                    std::to_string(compId); // Decimal: 0x205 → "517"
-                pathsToMonitor.push_back(componentPath);
-            }
-        }
-
-        if (pathsToMonitor.size() < 1)
-        {
-            throw std::runtime_error("No " + getName() + " to monitor");
-        }
-
-        return pathsToMonitor;
-    }
-
-    /**
-     * @brief Process images from component subdirectories
-     * @details Override needed because files are in UUID/COMPID/file structure
-     *          Base implementation only goes up one level (.parent_path())
-     *          We need to go up TWO levels (.parent_path().parent_path())
-     *
-     * @param filePath Path to the image file
-     * @return int 0 on success, -1 on failure
-     */
-    virtual int processImage(std::filesystem::path& filePath) override
-    {
-
-        std::string uniqueIdentifier =
-            filePath.parent_path().parent_path().string();
-        boost::replace_all(uniqueIdentifier, getImageUploadDir(), "");
-
-        auto id = getIdProperty(uniqueIdentifier);
-        if (id == "")
-        {
-            return -1;
-        }
-
-        auto it = versions.find(id);
-        if (it != versions.end())
-        {
-            auto currentStatus = it->second->activation();
-
-            if (currentStatus == Version::Status::Activating)
-            {
-                return 0;
-            }
-
-            if (currentStatus == Version::Status::Ready)
-            {
-                return 0;
-            }
-        }
-
-        auto objPath = std::string{SOFTWARE_OBJPATH} + '/' + id;
-        return initiateUpdateImage(
-            objPath, filePath.parent_path().parent_path().string(),
-            filePath.stem(), id, uniqueIdentifier);
     }
 };
 

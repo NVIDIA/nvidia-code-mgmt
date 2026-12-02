@@ -1,11 +1,8 @@
 configure_file(output: 'config.h', configuration: cdata)
-psu_inc = include_directories('.', '../recovery_tool/common')
 
 source_files = [
     'main.cpp',
     'version.cpp',
-    'watch.cpp',
-    'base_controller.cpp',
     'dbusutils.cpp',
     'base_item_updater.cpp',
     'signature_verifier.cpp',
@@ -117,7 +114,6 @@ endif
 code_manager_exe = executable(
     'code-manager',
     sources: source_files,
-    include_directories: psu_inc,
     cpp_args: compiler_args,
     dependencies: [
         phosphor_logging,
@@ -125,6 +121,7 @@ code_manager_exe = executable(
         sdbusplus,
         fmt,
         ssl,
+        libpldm,
     ],
     install: true,
     install_dir: get_option('bindir'),

@@ -198,7 +198,7 @@ class VHMCItemUpdater : public BaseItemUpdater
     /**
      * @brief Validate that the update target is the vHMC BMC inventory.
      *
-     * @param target D-Bus software object path from UpdatePolicy.Targets
+     * @param target D-Bus software object path from StartUpdate Targets
      * @return Target basename if accepted, otherwise empty
      */
     std::string validateTarget(const sdbusplus::object_path& target) override;

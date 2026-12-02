@@ -17,7 +17,7 @@
 
 #include "config.h"
 
-#include "base_controller.hpp"
+#include "base_item_updater.hpp"
 #ifdef PSU_SUPPORT
 #include "psu_updater.hpp"
 #endif
@@ -95,8 +95,6 @@
 #ifdef USBDFU_RECOVERY_SUPPORT
 #include "usb_dfu_recovery.hpp"
 #endif
-
-#include "watch.hpp"
 
 #include <getopt.h>
 
@@ -210,7 +208,6 @@ try
 
     sdbusplus::server::manager::manager objManager(bus, SOFTWARE_OBJPATH);
 
-    std::unique_ptr<BaseController> abstractController;
     std::unique_ptr<BaseItemUpdater> itemUpdater;
 #if PSU_SUPPORT
     if (updater == "PSU")
@@ -399,16 +396,10 @@ try
         return -1;
     }
     itemUpdater->waitForRecoveryPackage();
-    abstractController = std::make_unique<BaseController>(itemUpdater);
-
-    if (abstractController->processExistingImages())
-    {
-        return -1;
-    }
-    if (abstractController->startWatching(bus, loop) == -1)
-    {
-        return -1;
-    }
+    itemUpdater->watchNewlyAddedDevice();
+    itemUpdater->readExistingFirmWare();
+    bus.attach_event(loop, SD_EVENT_PRIORITY_NORMAL);
+    sd_event_loop(loop);
 
     sd_event_unref(loop);
 

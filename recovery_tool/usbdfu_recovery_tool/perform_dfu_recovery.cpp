@@ -990,7 +990,7 @@ bool resolvePackageComponents(const std::filesystem::path& packageDir,
 
     for (const auto& component : usbdfu::componentMap)
     {
-        // PLDM extracts component 0x10 to ".../16/<file>" (decimal id).
+        // Component 0x10 is staged in ".../16/<file>" (decimal id).
         const auto componentDir = packageDir / std::to_string(component.id);
         std::filesystem::path file;
         std::size_t regularFiles = 0;

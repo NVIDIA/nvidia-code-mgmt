@@ -11,12 +11,10 @@
 #include "gtest/gtest.h"
 #undef FAIL
 
-#include "../src/base_controller.hpp"
 #include "../src/base_item_updater.hpp"
 #include "../src/debug_token_erase.hpp"
 #include "../src/debug_token_install.hpp"
 
-#include <systemd/sd-event.h>
 #include <unistd.h>
 
 #include <array>
@@ -99,15 +97,6 @@ OwnedMessage makeSignalMessage(sdbusplus::bus_t& bus, const char* path,
 class ProcessCaptureUpdater : public BaseItemUpdater
 {
   public:
-    struct InitiateCall
-    {
-        std::string objPath;
-        std::string filePath;
-        std::string versionStr;
-        std::string versionId;
-        std::string uniqueIdentifier;
-    };
-
     ProcessCaptureUpdater(sdbusplus::bus_t& bus,
                           const std::string& supportedDevices =
                               "NVIDIA:Model-A:uuid-1|NVIDIA:Model-B:uuid-2") :
@@ -115,14 +104,8 @@ class ProcessCaptureUpdater : public BaseItemUpdater
                         "svc@.service", false, "inventory.bus")
     {}
 
-    using BaseItemUpdater::getPathsToMonitor;
-    using BaseItemUpdater::processImage;
     using BaseItemUpdater::readExistingFirmWare;
 
-    std::string idToReturn{"Version123"};
-    int initiateReturn = 0;
-    InitiateCall lastInitiate{};
-    std::vector<InitiateCall> initiateCalls;
     std::vector<std::string> inventoryPaths;
     std::vector<std::string> readDeviceCalls;
 
@@ -153,23 +136,6 @@ class ProcessCaptureUpdater : public BaseItemUpdater
         return "args";
     }
 
-    std::string getIdProperty(const std::string&) override
-    {
-        return idToReturn;
-    }
-
-    int initiateUpdateImage(const std::string& objPath,
-                            const std::string& filePath,
-                            const std::string& versionStr,
-                            const std::string& versionId,
-                            const std::string& uniqueIdentifier) override
-    {
-        lastInitiate = {objPath, filePath, versionStr, versionId,
-                        uniqueIdentifier};
-        initiateCalls.push_back(lastInitiate);
-        return initiateReturn;
-    }
-
     void readDeviceDetails(std::string& path) override
     {
         readDeviceCalls.push_back(path);
@@ -184,12 +150,9 @@ class TestableItemUpdater : public BaseItemUpdater
                         "bus", "svc@.service", false, "inventory.bus")
     {}
 
-    using BaseItemUpdater::activationMatches;
     using BaseItemUpdater::applyTargetFilters;
     using BaseItemUpdater::cleanupImageUploadDir;
     using BaseItemUpdater::createSoftwareObject;
-    using BaseItemUpdater::createVersion;
-    using BaseItemUpdater::erase;
     using BaseItemUpdater::getBusName;
     using BaseItemUpdater::getDbusService;
     using BaseItemUpdater::getIdProperty;
@@ -197,15 +160,12 @@ class TestableItemUpdater : public BaseItemUpdater
     using BaseItemUpdater::getTimeout;
     using BaseItemUpdater::getUpdateServiceWithArgs;
     using BaseItemUpdater::getUUID;
-    using BaseItemUpdater::initiateUpdateImage;
     using BaseItemUpdater::insertToUUIDMap;
     using BaseItemUpdater::inventoryObjectStatusMap;
     using BaseItemUpdater::needVerify;
     using BaseItemUpdater::newDeviceAdded;
     using BaseItemUpdater::onInventoryChanged;
     using BaseItemUpdater::onInventoryChangedMsg;
-    using BaseItemUpdater::onReqActivationChanged;
-    using BaseItemUpdater::onReqActivationChangedMsg;
     using BaseItemUpdater::pathIsValidDevice;
     using BaseItemUpdater::updateAllTogether;
     using BaseItemUpdater::updaterTypes;
@@ -283,11 +243,6 @@ class TestableItemUpdater : public BaseItemUpdater
     {
         return versions.size();
     }
-
-    std::size_t activationMatchCount() const
-    {
-        return activationMatches.size();
-    }
 };
 
 class RecoveryTestableItemUpdater : public TestableItemUpdater
@@ -344,59 +299,6 @@ class FilteringItemUpdater : public BaseItemUpdater
     }
 };
 
-class ControllerUpdater : public BaseItemUpdater
-{
-  public:
-    ControllerUpdater(sdbusplus::bus_t& bus) :
-        BaseItemUpdater(bus, "NVIDIA:Model-A:uuid-1", ITEM_IFACE, "Updater",
-                        "bus", "svc@.service", false, "inventory.bus")
-    {}
-
-    int processResult = 0;
-    int processCalls = 0;
-    int watchCalls = 0;
-    std::filesystem::path lastPath;
-
-    std::vector<std::string> getItemUpdaterInventoryPaths() override
-    {
-        return {};
-    }
-
-    std::string getVersion(const std::string&) const override
-    {
-        return {};
-    }
-
-    std::string getManufacturer(const std::string&) const override
-    {
-        return "NVIDIA";
-    }
-
-    std::string getModel(const std::string&) const override
-    {
-        return "Model-A";
-    }
-
-    std::string getServiceArgs(const std::string&, const std::string&,
-                               const std::string&,
-                               const TargetFilter&) const override
-    {
-        return "args";
-    }
-
-    int processImage(std::filesystem::path& path) override
-    {
-        ++processCalls;
-        lastPath = path;
-        return processResult;
-    }
-
-    void watchNewlyAddedDevice() override
-    {
-        ++watchCalls;
-    }
-};
-
 class NoUuidUpdater : public BaseItemUpdater
 {
   public:
@@ -433,35 +335,6 @@ class NoUuidUpdater : public BaseItemUpdater
     }
 };
 
-class ThrowingWatchUpdater : public ControllerUpdater
-{
-  public:
-    using ControllerUpdater::ControllerUpdater;
-
-    std::vector<std::filesystem::path> getPathsToMonitor() const override
-    {
-        throw std::runtime_error("watch setup failed");
-    }
-};
-
-class WatchingUpdater : public ControllerUpdater
-{
-  public:
-    using ControllerUpdater::ControllerUpdater;
-
-    std::vector<std::filesystem::path> pathsToMonitor;
-
-    std::vector<std::filesystem::path> getPathsToMonitor() const override
-    {
-        return pathsToMonitor;
-    }
-};
-
-extern "C" int __wrap_sd_event_loop(sd_event*)
-{
-    return 0;
-}
-
 class BaseUpdaterControllerTest : public testing::Test
 {
   protected:
@@ -497,25 +370,6 @@ class BaseUpdaterControllerTest : public testing::Test
 
 } // namespace
 
-TEST_F(BaseUpdaterControllerTest, GetPathsToMonitorParsesSupportedDevices)
-{
-    ProcessCaptureUpdater updater(bus);
-
-    auto paths = updater.getPathsToMonitor();
-    ASSERT_EQ(paths.size(), 2u);
-    EXPECT_EQ(paths[0], std::filesystem::path(IMG_UPLOAD_DIR_BASE) / "Updater" /
-                            "uuid-1");
-    EXPECT_EQ(paths[1], std::filesystem::path(IMG_UPLOAD_DIR_BASE) / "Updater" /
-                            "uuid-2");
-}
-
-TEST_F(BaseUpdaterControllerTest, GetPathsToMonitorThrowsWhenNoDevicesExist)
-{
-    ProcessCaptureUpdater updater(bus, "");
-    EXPECT_THROW(static_cast<void>(updater.getPathsToMonitor()),
-                 std::runtime_error);
-}
-
 TEST_F(BaseUpdaterControllerTest, BaseItemUpdaterAccessorHelpersExposeDefaults)
 {
     TestableItemUpdater updater(bus);
@@ -547,32 +401,6 @@ TEST_F(BaseUpdaterControllerTest, BaseItemUpdaterAccessorHelpersExposeDefaults)
     EXPECT_EQ(updater.getUUID("Model-Z", "ACME"), "uuid-9");
 }
 
-TEST_F(BaseUpdaterControllerTest, ProcessImageFailsWhenVersionIdIsMissing)
-{
-    ProcessCaptureUpdater updater(bus);
-    updater.idToReturn.clear();
-
-    auto imagePath = std::filesystem::path(updater.getImageUploadDir()) /
-                     "uuid-1" / "firmware.bin";
-    EXPECT_EQ(updater.processImage(imagePath), -1);
-}
-
-TEST_F(BaseUpdaterControllerTest, ProcessImagePassesExpectedArgumentsToInitiate)
-{
-    ProcessCaptureUpdater updater(bus);
-    updater.initiateReturn = 7;
-
-    auto imagePath = std::filesystem::path(updater.getImageUploadDir()) /
-                     "uuid-1" / "1.2.3.bin";
-    EXPECT_EQ(updater.processImage(imagePath), 7);
-    EXPECT_EQ(updater.lastInitiate.objPath,
-              std::string(SOFTWARE_OBJPATH) + "/Version123");
-    EXPECT_EQ(updater.lastInitiate.filePath, imagePath.string());
-    EXPECT_EQ(updater.lastInitiate.versionStr, "1.2.3");
-    EXPECT_EQ(updater.lastInitiate.versionId, "Version123");
-    EXPECT_EQ(updater.lastInitiate.uniqueIdentifier, "uuid-1");
-}
-
 TEST_F(BaseUpdaterControllerTest, ReadExistingFirmwareVisitsKnownInventoryPaths)
 {
     ProcessCaptureUpdater updater(bus);
@@ -587,18 +415,16 @@ TEST_F(BaseUpdaterControllerTest, ReadExistingFirmwareVisitsKnownInventoryPaths)
               "/xyz/openbmc_project/inventory/gpu1");
 }
 
-TEST_F(BaseUpdaterControllerTest,
-       CreateSoftwareObjectAddsVersionAndEraseRemovesIt)
+TEST_F(BaseUpdaterControllerTest, CreateSoftwareObjectAddsVersion)
 {
     TestableItemUpdater updater(bus);
 
     updater.createSoftwareObject("/xyz/openbmc_project/inventory/gpu0",
                                  "Version123");
     EXPECT_EQ(updater.versionCount(), 1u);
-    EXPECT_TRUE(updater.versions.contains("Version123"));
-
-    updater.erase("Version123");
-    EXPECT_EQ(updater.versionCount(), 0u);
+    ASSERT_TRUE(updater.versions.contains("Version123"));
+    EXPECT_EQ(updater.versions.at("Version123")->timeout(),
+              NON_PLDM_DEFAULT_TIMEOUT);
 }
 
 TEST_F(BaseUpdaterControllerTest, CreateSoftwareObjectPublishesUpdaterType)
@@ -636,24 +462,14 @@ TEST_F(BaseUpdaterControllerTest, UpdaterTypeOutlivesVersionReplacement)
                                  "Version123");
     const auto* published = updater.updaterTypes.at(objPath).get();
 
-    // An update erases and recreates the Version at the same path.
-    updater.erase("Version123");
-    EXPECT_EQ(updater.versionCount(), 0u);
-    ASSERT_TRUE(updater.updaterTypes.contains(objPath));
-
-    EXPECT_EQ(updater.initiateUpdateImage(objPath, "/tmp/image.bin",
-                                          "Version123", "Version123", "uuid-1"),
-              0);
+    // SMCU erases its Version and creates it again at the same path.
+    updater.versions.erase("Version123");
+    updater.createSoftwareObject("/xyz/openbmc_project/inventory/gpu0",
+                                 "Version123");
+    EXPECT_EQ(updater.versionCount(), 1u);
     EXPECT_EQ(updater.updaterTypes.size(), 1u);
     EXPECT_EQ(updater.updaterTypes.at(objPath).get(), published);
     EXPECT_EQ(published->type(), ItemUpdaterType::Types::Recovery);
-}
-
-TEST_F(BaseUpdaterControllerTest, EraseIgnoresMissingVersion)
-{
-    TestableItemUpdater updater(bus);
-    updater.erase("missing-version");
-    EXPECT_EQ(updater.versionCount(), 0u);
 }
 
 TEST_F(BaseUpdaterControllerTest, CreateSoftwareObjectFallsBackToDefaultUuid)
@@ -682,55 +498,6 @@ TEST_F(BaseUpdaterControllerTest, CreateSoftwareObjectDoesNotDuplicateVersion)
                                  "Version123");
     updater.createSoftwareObject("/xyz/openbmc_project/inventory/gpu0",
                                  "Version123");
-    EXPECT_EQ(updater.versionCount(), 1u);
-}
-
-TEST_F(BaseUpdaterControllerTest, InitiateUpdateImageAddsReadyVersion)
-{
-    TestableItemUpdater updater(bus);
-
-    EXPECT_EQ(updater.initiateUpdateImage(
-                  "/xyz/openbmc_project/software/Version123", "/tmp/image.bin",
-                  "Version123", "Version123", "uuid-1"),
-              0);
-    EXPECT_EQ(updater.versionCount(), 1u);
-    EXPECT_EQ(updater.activationMatchCount(), 1u);
-    ASSERT_TRUE(updater.versions.contains("Version123"));
-    EXPECT_EQ(updater.versions.at("Version123")->activation(),
-              Version::Status::Ready);
-}
-
-TEST_F(BaseUpdaterControllerTest, InitiateUpdateImageReplacesExistingVersion)
-{
-    TestableItemUpdater updater(bus);
-    updater.versions.emplace(
-        "Version123",
-        updater.createVersion("/xyz/openbmc_project/software/Version123",
-                              "Version123", "Version123", "uuid-1",
-                              "/tmp/image.bin", Version::Status::Ready));
-
-    EXPECT_EQ(updater.initiateUpdateImage(
-                  "/xyz/openbmc_project/software/Version123", "/tmp/image.bin",
-                  "Version123", "Version123", "uuid-1"),
-              0);
-    EXPECT_EQ(updater.versionCount(), 1u);
-}
-
-TEST_F(BaseUpdaterControllerTest, InitiateUpdateImageRejectsActivatingVersion)
-{
-    TestableItemUpdater updater(bus);
-    updater.versions.emplace(
-        "Version123",
-        updater.createVersion("/xyz/openbmc_project/software/Version123",
-                              "Version123", "Version123", "uuid-1",
-                              "/tmp/image.bin", Version::Status::Ready));
-    updater.versions.at("Version123")
-        ->VersionInherit::activation(Version::Status::Activating);
-
-    EXPECT_EQ(updater.initiateUpdateImage(
-                  "/xyz/openbmc_project/software/Version123", "/tmp/image.bin",
-                  "Version123", "Version123", "uuid-1"),
-              -1);
     EXPECT_EQ(updater.versionCount(), 1u);
 }
 
@@ -807,49 +574,6 @@ TEST_F(BaseUpdaterControllerTest, OnInventoryChangedLogsWhenVersionIsEmpty)
     EXPECT_EQ(updater.versionCount(), 0u);
 }
 
-TEST_F(BaseUpdaterControllerTest, OnReqActivationChangedTriggersVersionHandler)
-{
-    TestableItemUpdater updater(bus);
-    updater.inventorySupportedValue = false;
-    updater.inventoryPaths = {"/xyz/openbmc_project/inventory/gpu0"};
-
-    updater.versions.emplace(
-        "Version123",
-        updater.createVersion("/xyz/openbmc_project/software/Version123",
-                              "Version123", "Version123", "uuid-1", "",
-                              Version::Status::Ready));
-
-    Properties properties{{"RequestedActivation",
-                           NSActivation::convertRequestedActivationsToString(
-                               NSActivation::RequestedActivations::Active)}};
-    updater.onReqActivationChanged("/xyz/openbmc_project/software/Version123",
-                                   properties);
-    EXPECT_TRUE(updater.versions.contains("Version123"));
-}
-
-TEST_F(BaseUpdaterControllerTest,
-       OnReqActivationChangedIgnoresNonActiveRequests)
-{
-    TestableItemUpdater updater(bus);
-    updater.inventorySupportedValue = false;
-    updater.inventoryPaths = {"/xyz/openbmc_project/inventory/gpu0"};
-
-    updater.versions.emplace(
-        "Version123",
-        updater.createVersion("/xyz/openbmc_project/software/Version123",
-                              "Version123", "Version123", "uuid-1",
-                              "/tmp/image.bin", Version::Status::Ready));
-
-    updater.onReqActivationChanged(
-        "/xyz/openbmc_project/software/Version123",
-        Properties{{"RequestedActivation",
-                    NSActivation::convertRequestedActivationsToString(
-                        NSActivation::RequestedActivations::None)}});
-
-    EXPECT_EQ(updater.versions.at("Version123")->activation(),
-              Version::Status::Ready);
-}
-
 TEST_F(BaseUpdaterControllerTest,
        ApplyTargetFiltersHandlesEmptyAndSelectedTargets)
 {
@@ -883,44 +607,17 @@ TEST_F(BaseUpdaterControllerTest,
     EXPECT_TRUE(filtered.targets.empty());
 }
 
-TEST_F(BaseUpdaterControllerTest,
-       CleanupImageUploadDirRemovesFilesAndUpdatesPath)
+TEST_F(BaseUpdaterControllerTest, CleanupImageUploadDirRemovesTheStagedTree)
 {
     TestableItemUpdater updater(bus);
     ScopedTempDir tempDir;
-    auto dirPath = tempDir.path() / "image";
-    writeFile(dirPath / "payload.bin", "data");
+    auto dirPath = tempDir.path() / "uuid-1";
+    writeFile(dirPath / "10" / "image", "data");
+    writeFile(dirPath / "20" / "image", "data");
 
-    auto version = updater.createVersion(
-        "/xyz/openbmc_project/software/Version123", "Version123", "Version123",
-        "uuid-1", dirPath.string(), Version::Status::Ready);
-
-    updater.cleanupImageUploadDir(dirPath, version.get());
-    EXPECT_FALSE(std::filesystem::exists(dirPath / "payload.bin"));
-    EXPECT_EQ(version->path(), (dirPath / "na.img").string());
-}
-
-TEST_F(BaseUpdaterControllerTest,
-       CleanupImageUploadDirLeavesNestedDirectoriesIntact)
-{
-    TestableItemUpdater updater(bus);
-    ScopedTempDir tempDir;
-    auto dirPath = tempDir.path() / "image";
-    auto nestedDir = dirPath / "nested";
-    writeFile(dirPath / "payload.bin", "data");
-    writeFile(nestedDir / "nested.bin", "nested");
-
-    auto version = updater.createVersion(
-        "/xyz/openbmc_project/software/Version123", "Version123", "Version123",
-        "uuid-1", dirPath.string(), Version::Status::Ready);
-
-    updater.cleanupImageUploadDir(dirPath, version.get());
-    // The directory tree is preserved so inotify watches (bound to directory
-    // inodes) survive, but every staged image file is removed recursively,
-    // including files nested inside component subdirectories.
-    EXPECT_TRUE(std::filesystem::exists(nestedDir));
-    EXPECT_FALSE(std::filesystem::exists(nestedDir / "nested.bin"));
-    EXPECT_FALSE(std::filesystem::exists(dirPath / "payload.bin"));
+    updater.cleanupImageUploadDir(dirPath);
+    EXPECT_FALSE(std::filesystem::exists(dirPath));
+    EXPECT_NO_THROW(updater.cleanupImageUploadDir(dirPath));
 }
 
 TEST_F(BaseUpdaterControllerTest,
@@ -938,111 +635,6 @@ TEST_F(BaseUpdaterControllerTest,
 #endif
 }
 
-TEST_F(BaseUpdaterControllerTest, BaseControllerRemovesFileWhenUpdaterFails)
-{
-    ScopedTempDir tempDir;
-    auto imagePath = tempDir.path() / "fw.bin";
-    writeFile(imagePath, "payload");
-
-    std::unique_ptr<BaseItemUpdater> updater =
-        std::make_unique<ControllerUpdater>(bus);
-    auto* rawUpdater = static_cast<ControllerUpdater*>(updater.get());
-    rawUpdater->processResult = -1;
-    BaseController controller(updater);
-
-    EXPECT_EQ(controller.processImage(imagePath.string()), 0);
-    EXPECT_EQ(rawUpdater->processCalls, 1);
-    EXPECT_FALSE(std::filesystem::exists(imagePath));
-}
-
-TEST_F(BaseUpdaterControllerTest, BaseControllerGetNameDelegatesToUpdater)
-{
-    std::unique_ptr<BaseItemUpdater> updater =
-        std::make_unique<ControllerUpdater>(bus);
-    BaseController controller(updater);
-
-    EXPECT_EQ(controller.getName(), "Updater");
-}
-
-TEST_F(BaseUpdaterControllerTest, BaseControllerDestructorRunsViaBasePointer)
-{
-    std::unique_ptr<BaseItemUpdater> updater =
-        std::make_unique<ControllerUpdater>(bus);
-    auto* controller = new BaseController(updater);
-
-    EXPECT_EQ(controller->getName(), "Updater");
-
-    delete controller;
-}
-
-TEST_F(BaseUpdaterControllerTest, BaseControllerRejectsMissingImageFile)
-{
-    std::unique_ptr<BaseItemUpdater> updater =
-        std::make_unique<ControllerUpdater>(bus);
-    BaseController controller(updater);
-
-    EXPECT_EQ(controller.processImage("/tmp/does-not-exist.bin"), -1);
-}
-
-TEST_F(BaseUpdaterControllerTest, BaseControllerKeepsFileWhenUpdaterSucceeds)
-{
-    ScopedTempDir tempDir;
-    auto imagePath = tempDir.path() / "fw.bin";
-    writeFile(imagePath, "payload");
-
-    std::unique_ptr<BaseItemUpdater> updater =
-        std::make_unique<ControllerUpdater>(bus);
-    auto* rawUpdater = static_cast<ControllerUpdater*>(updater.get());
-    BaseController controller(updater);
-
-    EXPECT_EQ(controller.processImage(imagePath.string()), 0);
-    EXPECT_EQ(rawUpdater->processCalls, 1);
-    EXPECT_TRUE(std::filesystem::exists(imagePath));
-}
-
-TEST_F(BaseUpdaterControllerTest,
-       BaseControllerProcessesExistingImagesThroughUpdater)
-{
-    std::unique_ptr<BaseItemUpdater> updater =
-        std::make_unique<ControllerUpdater>(bus);
-    auto* rawUpdater = static_cast<ControllerUpdater*>(updater.get());
-    BaseController controller(updater);
-
-    EXPECT_EQ(controller.processExistingImages(), 0);
-    EXPECT_EQ(rawUpdater->watchCalls, 1);
-}
-
-TEST_F(BaseUpdaterControllerTest,
-       BaseControllerStartWatchingReturnsErrorOnException)
-{
-    std::unique_ptr<BaseItemUpdater> updater =
-        std::make_unique<ThrowingWatchUpdater>(bus);
-    BaseController controller(updater);
-
-    EXPECT_EQ(controller.startWatching(bus, nullptr), -1);
-}
-
-TEST_F(BaseUpdaterControllerTest,
-       BaseControllerStartWatchingReturnsZeroOnSuccess)
-{
-    ScopedTempDir tempDir;
-    auto watchPath = tempDir.path() / "watch";
-    std::filesystem::create_directories(watchPath);
-
-    std::unique_ptr<BaseItemUpdater> updater =
-        std::make_unique<WatchingUpdater>(bus);
-    auto* rawUpdater = static_cast<WatchingUpdater*>(updater.get());
-    rawUpdater->pathsToMonitor = {watchPath};
-
-    sd_event* loop = nullptr;
-    ASSERT_GE(sd_event_default(&loop), 0);
-
-    BaseController controller(updater);
-    EXPECT_EQ(controller.startWatching(bus, loop), 0);
-
-    sd_event_unref(loop);
-}
-
 TEST_F(BaseUpdaterControllerTest, DebugTokenHelpersFormatEscapedArguments)
 {
     DebugTokenEraseItemUpdater eraseUpdater(bus);
@@ -1058,7 +650,7 @@ TEST_F(BaseUpdaterControllerTest, DebugTokenHelpersFormatEscapedArguments)
     EXPECT_FALSE(eraseUpdater.inventorySupported());
     EXPECT_FALSE(installUpdater.inventorySupported());
     EXPECT_EQ(eraseUpdater.getServiceArgs("", "", "1/2", filter),
-              "\\x200\\x201-2");
+              "\\x200\\x200.0");
     EXPECT_EQ(
         installUpdater.getServiceArgs("", "/tmp/image.bin", "1/2", filter),
         "\\x201\\x201-2\\x20-tmp-image.bin\\x20");
@@ -1157,9 +749,7 @@ TEST_F(BaseUpdaterControllerTest, RecoveryPackageWaitSkipsBuildTimeModel)
 
     updater.waitForRecoveryPackage();
 
-    auto paths = updater.getPathsToMonitor();
-    ASSERT_EQ(paths.size(), 1u);
-    EXPECT_EQ(paths[0].filename(), "build-uuid");
+    EXPECT_EQ(updater.getUUID("ConnectXRecovery", "Nvidia"), "build-uuid");
 }
 
 TEST_F(BaseUpdaterControllerTest, RecoveryPackageWaitSkipsOtherUpdaters)
@@ -1171,8 +761,7 @@ TEST_F(BaseUpdaterControllerTest, RecoveryPackageWaitSkipsOtherUpdaters)
 
     updater.waitForRecoveryPackage();
 
-    EXPECT_THROW(static_cast<void>(updater.getPathsToMonitor()),
-                 std::runtime_error);
+    EXPECT_EQ(updater.getUUID("MCURecovery", "Nvidia"), "");
 }
 
 TEST_F(BaseUpdaterControllerTest, RecoveryPackageWaitTakesTheFirstRecord)
@@ -1215,8 +804,5 @@ TEST_F(BaseUpdaterControllerTest, RecoveryPackageWaitTakesTheFirstRecord)
 
     updater.waitForRecoveryPackage();
 
-    auto paths = updater.getPathsToMonitor();
-    ASSERT_EQ(paths.size(), 1u);
-    EXPECT_EQ(paths[0], std::filesystem::path(IMG_UPLOAD_DIR_BASE) /
-                            "ConnectXRecovery" / "C1");
+    EXPECT_EQ(updater.getUUID("ConnectXRecovery", "Nvidia"), "C1");
 }

@@ -680,6 +680,7 @@ version_test_src = declare_dependency(
         '../src/signature_verifier.cpp',
         '../src/version.cpp',
     ],
+    dependencies: libpldm,
 )
 test(
     'test_version',
@@ -1016,15 +1017,14 @@ test(
 
 base_updater_controller_src = declare_dependency(
     sources: [
-        '../src/base_controller.cpp',
         '../src/base_item_updater.cpp',
         '../src/dbusutils.cpp',
         '../src/debug_token_erase.cpp',
         '../src/debug_token_install.cpp',
         '../src/signature_verifier.cpp',
         '../src/version.cpp',
-        '../src/watch.cpp',
     ],
+    dependencies: libpldm,
 )
 test(
     'test_base_updater_controller',
@@ -1032,7 +1032,6 @@ test(
         'test_base_updater_controller',
         'test_base_updater_controller.cpp',
         implicit_include_directories: false,
-        link_args: ['-Wl,--wrap=sd_event_loop'],
         cpp_args: compiler_args,
         dependencies: [
             test_dep,
@@ -1056,7 +1055,7 @@ test(
         'test_code_manager_main',
         'test_code_manager_main.cpp',
         implicit_include_directories: false,
-        link_args: ['-Wl,--wrap=_Znwm'],
+        link_args: ['-Wl,--wrap=_Znwm', '-Wl,--wrap=sd_event_loop'],
         cpp_args: compiler_args + ['-DDEBUG_TOKEN_SUPPORT'],
         dependencies: [
             test_dep,
@@ -1068,32 +1067,6 @@ test(
             fmt,
             ssl,
             base_updater_controller_src,
-        ],
-        include_directories: src_inc,
-    ),
-    workdir: meson.current_source_dir(),
-)
-
-watch_test_src = declare_dependency(sources: ['../src/watch.cpp'])
-test(
-    'test_watch',
-    executable(
-        'test_watch',
-        'test_watch.cpp',
-        implicit_include_directories: false,
-        link_args: [
-            '-Wl,--wrap=inotify_init1',
-            '-Wl,--wrap=inotify_add_watch',
-            '-Wl,--wrap=read',
-            '-Wl,--wrap=__read_chk',
-            '-Wl,--wrap=sd_event_add_io',
-        ],
-        dependencies: [
-            test_dep,
-            systemd,
-            sdbusplus,
-            phosphor_logging,
-            watch_test_src,
         ],
         include_directories: src_inc,
     ),

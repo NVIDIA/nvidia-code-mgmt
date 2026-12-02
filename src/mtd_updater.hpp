@@ -273,10 +273,9 @@ class MTDItemUpdater : public BaseItemUpdater
      * @brief method to clean up image dirs. Use this method to update
      * fw inventory version
      */
-    void cleanupImageUploadDir(const std::filesystem::path& path,
-                               Version* version) const override
+    void cleanupImageUploadDir(const std::filesystem::path& path) const override
     {
-        BaseItemUpdater::cleanupImageUploadDir(path, version);
+        BaseItemUpdater::cleanupImageUploadDir(path);
         getVersion("");
     }
 

@@ -22,8 +22,16 @@
 #include "base_item_updater.hpp"
 #include "xyz/openbmc_project/Common/error.hpp"
 
+#include <libpldm/firmware_update.h>
+#include <sys/stat.h>
+
+#include <algorithm>
+#include <cctype>
+#include <format>
 #include <fstream>
 #include <iostream>
+#include <ranges>
+#include <span>
 #include <stdexcept>
 #include <string>
 
@@ -35,6 +43,7 @@ namespace updater
 {
 
 using namespace sdbusplus::xyz::openbmc_project::Common::Error;
+using namespace sdbusplus::xyz::openbmc_project::Software::Update::Error;
 
 const std::string transferFailed{"Update.1.0.TransferFailed"};
 const std::string debugTokenEraseFailed{
@@ -44,14 +53,6 @@ const std::string targetDetermined{"Update.1.0.TargetDetermined"};
 const std::string transferringToComponent{"Update.1.0.TransferringToComponent"};
 const std::string updateSuccessful{"Update.1.0.UpdateSuccessful"};
 const std::string awaitToActivate{"Update.1.0.AwaitToActivate"};
-
-void Delete::delete_()
-{
-    if (parent.eraseCallback)
-    {
-        parent.eraseCallback(parent.getVersionId());
-    }
-}
 
 ////////////////////////////////Activation
 
@@ -74,28 +75,219 @@ auto Version::activation(Activations value) -> Activations
     return SoftwareActivation::activation(value);
 }
 
-auto Version::requestedActivation(RequestedActivations value)
-    -> RequestedActivations
+using Components =
+    std::vector<std::tuple<uint16_t, uint64_t, uint64_t, std::string>>;
+
+/* The components pldmd picks for an updater from a PLDM firmware package:
+ * those of the last record with its UUID and, if the record has an APSKU,
+ * its SKU. Only the install token updater takes the records that start
+ * with a debug token (0xDEAD), and from them only the token. The package is
+ * read with the libpldm calls and revision rules of pldmd's PackageParser. */
+static Components readComponents(int fd, const std::string& uuid,
+                                 const std::string& sku, bool token)
 {
-    if ((value == SoftwareActivation::RequestedActivations::Active) &&
-        (SoftwareActivation::requestedActivation() !=
-         SoftwareActivation::RequestedActivations::Active))
-    {
-        if ((activation() == Status::Ready) ||
-            (activation() == Status::Failed) || activation() == Status::Active)
+    // pldmd shares the fd and its offset: pread the header only
+    std::vector<uint8_t> hdr(UINT16_MAX);
+    hdr.resize(std::max<ssize_t>(pread(fd, hdr.data(), hdr.size(), 0), 0));
+    auto check = [](int rc) {
+        if (rc != PLDM_SUCCESS)
         {
-            if (activation(Status::Activating) == Status::Failed)
+            throw InvalidImage();
+        }
+    };
+    struct stat st{};
+    pldm_package_header_information header{};
+    variable_field field{};
+    check(fstat(fd, &st));
+    check(decode_pldm_package_header_info(hdr.data(), hdr.size(), &header,
+                                          &field));
+    auto revision = header.package_header_format_version;
+    std::span<const uint8_t> rest(field.ptr + field.length,
+                                  hdr.data() + header.package_header_size);
+    auto take = [&](size_t len) {
+        if (len > rest.size())
+        {
+            throw InvalidImage();
+        }
+        rest = rest.subspan(len);
+        return rest.data() - len;
+    };
+    auto le = [&](size_t len) {
+        auto* p = take(len);
+        size_t value = 0;
+        while (len-- > 0)
+        {
+            value = (value << 8) | p[len];
+        }
+        return value;
+    };
+
+    std::vector<const uint8_t*> bitmaps; // of the matching records
+    for (auto records = le(1); records > 0; --records)
+    {
+        pldm_firmware_device_id_record record{};
+        variable_field bitmap{};
+        variable_field version{};
+        variable_field descriptors{};
+        variable_field data{};
+        check(decode_firmware_device_id_record(
+            rest.data(), rest.size(), header.component_bitmap_bit_length,
+            &record, &bitmap, &version, &descriptors, &data, revision));
+        take(record.record_length);
+        std::string recordUuid;
+        std::string recordSku;
+        bool badSku = false;
+        for (auto count = record.descriptor_count;
+             count > 0 && descriptors.length > 0; --count)
+        {
+            uint16_t type = 0;
+            variable_field value{};
+            check(decode_descriptor_type_length_value(
+                descriptors.ptr, descriptors.length, &type, &value));
+            auto next = 2 * sizeof(uint16_t) + value.length; // type, length
+            descriptors.ptr += next;
+            descriptors.length -= next;
+            if (type == PLDM_FWUP_UUID)
             {
-                // A terminal failure during activation (e.g. signature
-                // verification or no device inventory) must not latch the
-                // request as Active; otherwise the guard above would treat a
-                // later Active request as a duplicate and silently ignore the
-                // retry.
-                value = SoftwareActivation::RequestedActivations::None;
+                recordUuid.clear();
+                for (auto byte : std::span(value.ptr, value.length))
+                {
+                    recordUuid += std::format("{:02X}", byte);
+                }
+                continue;
+            }
+            if (type != PLDM_FWUP_VENDOR_DEFINED)
+            {
+                continue;
+            }
+            uint8_t titleType = 0;
+            variable_field title{};
+            variable_field skuData{};
+            check(decode_vendor_defined_descriptor_value(
+                value.ptr, value.length, &titleType, &title, &skuData));
+            if (std::string(title.ptr, title.ptr + title.length) == "APSKU")
+            {
+                // pldmd drops a record with an APSKU that is not 4 bytes
+                badSku |= skuData.length != 4;
+                recordSku = badSku
+                                ? ""
+                                : std::format("0X{:02X}{:02X}{:02X}{:02X}",
+                                              skuData.ptr[0], skuData.ptr[1],
+                                              skuData.ptr[2], skuData.ptr[3]);
             }
         }
+        if (recordUuid == uuid &&
+            (token || (!badSku && (recordSku.empty() || recordSku == sku))))
+        {
+            bitmaps.push_back(bitmap.ptr);
+        }
     }
-    return SoftwareActivation::requestedActivation(value);
+    // pldmd reads downstream devices from FR03H on, and not with libpldm
+    for (auto records =
+             revision >= PLDM_PACKAGE_HEADER_FORMAT_REVISION_FR03H ? le(1) : 0;
+         records > 0; --records)
+    {
+        take(le(2) - 2); // an overrun wraps around and throws
+    }
+
+    Components all;
+    for (auto count = le(2); count > 0; --count)
+    {
+        pldm_component_image_information info{};
+        variable_field version{};
+        check(decode_pldm_comp_image_info(rest.data(), rest.size(), &info,
+                                          &version));
+        // pldmd skips only the FR04H ComponentOpaqueDataLength
+        take(sizeof(info) + version.length +
+             (revision >= PLDM_PACKAGE_HEADER_FORMAT_REVISION_FR04H ? 4 : 0));
+        std::string text(version.ptr, version.ptr + version.length);
+        std::ranges::replace_if(
+            text, [](unsigned char c) { return !std::isprint(c); }, ' ');
+        if (uint64_t{info.comp_location_offset} + info.comp_size >
+            static_cast<uint64_t>(st.st_size))
+        {
+            throw InvalidImage();
+        }
+        // copies: the packed fields cannot bind to references
+        all.emplace_back(uint16_t{info.comp_identifier},
+                         uint64_t{info.comp_location_offset},
+                         uint64_t{info.comp_size}, text);
+    }
+
+    auto bits =
+        std::min<size_t>(all.size(), header.component_bitmap_bit_length);
+    for (const auto* bitmap : std::views::reverse(bitmaps))
+    {
+        Components components;
+        for (size_t i = 0; i < bits; ++i)
+        {
+            if ((bitmap[i / 8] >> (i % 8)) & 1)
+            {
+                components.push_back(all[i]);
+            }
+        }
+        if (!components.empty() &&
+            (std::get<0>(components[0]) == 0xDEAD) == token)
+        {
+            components.resize(token ? 1 : components.size());
+            return components;
+        }
+    }
+    throw Incompatible();
+}
+
+sdbusplus::object_path
+    Version::startUpdate(sdbusplus::message::unix_fd image,
+                         sdbusplus::common::xyz::openbmc_project::software::
+                             ApplyTime::RequestedApplyTimes,
+                         bool, std::vector<sdbusplus::object_path> targets,
+                         bool)
+{
+    if (activation() == Status::Activating)
+    {
+        throw Unavailable();
+    }
+    // pldmd hands Debug Token Erase the package of the update it runs
+    auto name = itemUpdaterUtils->getName();
+    auto components =
+        name == DEBUG_TOKEN_ERASE_NAME
+            ? Components{}
+            : readComponents(image, boost::to_upper_copy(uniqueId),
+                             boost::to_upper_copy(itemUpdaterUtils->getSKU()),
+                             name == DEBUG_TOKEN_INSTALL_NAME);
+    try
+    {
+        std::filesystem::path dir = itemUpdaterUtils->getImageUploadDir();
+        dir /= uniqueId;
+        std::filesystem::remove_all(dir);
+        // The units take one component as a file, several as <id>/ dirs
+        imagePath = components.size() > 1 ? dir : dir / "image";
+        for (const auto& [id, offset, length, version] : components)
+        {
+            auto file = components.size() > 1 ? dir / std::to_string(id) : dir;
+            std::filesystem::create_directories(file);
+            std::vector<char> data(length);
+            std::ofstream out(file / "image", std::ios::binary);
+            if (pread(image, data.data(), length, offset) != ssize_t(length) ||
+                !out.write(data.data(), length).flush())
+            {
+                throw InternalFailure();
+            }
+            extendedVersion(version);
+        }
+        targetFilter = itemUpdaterUtils->applyTargetFilters(targets);
+        // pldmd learns the end state only from its signal: make it a change
+        activation(Status::Ready, true);
+        activation(Status::Activating);
+    }
+    catch (const std::exception& e)
+    {
+        lg2::error("StartUpdate failed: {ERR}", "ERR", e.what());
+        itemUpdaterUtils->cleanupImageUploadDir(imagePath);
+        // sdbus++ sends no reply for an error the interface does not list
+        throw Unavailable();
+    }
+    return objPath;
 }
 
 void Version::unitStateChange(sdbusplus::message::message& msg)
@@ -204,9 +396,8 @@ void Version::onUpdateFailed()
                     entry("device=%s", deviceQueue.front().c_str()));
     std::queue<std::string>().swap(deviceQueue); // Clear the queue
     activation(Status::Failed);
-    itemUpdaterUtils->cleanupImageUploadDir(path(), this);
+    itemUpdaterUtils->cleanupImageUploadDir(imagePath);
     itemUpdaterUtils->readExistingFirmWare();
-    requestedActivation(SoftwareActivation::RequestedActivations::None);
 }
 
 void Version::cancelInProgressUpdate()
@@ -246,18 +437,11 @@ void Version::cancelInProgressUpdate()
 Version::Status Version::startActivation()
 {
     updatedDevices.clear();
-
-    // Check if the activation has file path
-    if (path().empty())
-    {
-        log<level::WARNING>("No image for the activation, skipped",
-                            entry("VERSION_ID=%s", getVersionId().c_str()));
-        return activation(); // Return the previous activation status
-    }
+    std::queue<std::string>().swap(deviceQueue);
 
     if (itemUpdaterUtils->needVerify())
     {
-        if (!itemUpdaterUtils->doVerify(path()))
+        if (!itemUpdaterUtils->doVerify(imagePath))
         {
             std::map<std::string, std::string> addData;
             addData["REDFISH_MESSAGE_ID"] = verificationFailed;
@@ -266,7 +450,7 @@ Version::Status Version::startActivation()
             addData["namespace"] = "FWUpdate";
             Level level = Level::Critical;
             createLog(verificationFailed, addData, level);
-            itemUpdaterUtils->cleanupImageUploadDir(path(), this);
+            itemUpdaterUtils->cleanupImageUploadDir(imagePath);
             return Status::Failed;
         }
     }
@@ -275,12 +459,9 @@ Version::Status Version::startActivation()
     if (devicePaths.empty())
     {
         log<level::WARNING>("No device inventory found");
-        itemUpdaterUtils->cleanupImageUploadDir(path(), this);
+        itemUpdaterUtils->cleanupImageUploadDir(imagePath);
         return Status::Failed;
     }
-    // apply target filtering
-    targetFilter =
-        itemUpdaterUtils->applyTargetFilters(updatePolicy->targets());
     for (const auto& p : devicePaths)
     {
         if (isCompatible(p))
@@ -302,7 +483,6 @@ Version::Status Version::startActivation()
     if (deviceQueue.empty())
     {
         log<level::WARNING>("No device compatible with the software");
-        progressStep = 90;
     }
     else
     {
@@ -313,7 +493,8 @@ Version::Status Version::startActivation()
     {
         activationProgress = std::make_unique<ActivationProgress>(bus, objPath);
     }
-    if (targetFilter.type == TargetFilterType::UpdateNone)
+    if (targetFilter.type == TargetFilterType::UpdateNone ||
+        deviceQueue.empty())
     {
         finishActivation();
         return Status::Active;
@@ -340,12 +521,9 @@ void Version::finishActivation()
             logUpdateMessage(awaitToActivate, extendedVersion(), deviceName);
         }
     }
-    // Reset RequestedActivations to none so that it could be activated in
-    // future
-    requestedActivation(SoftwareActivation::RequestedActivations::None);
     activation(Status::Active);
     // remove file
-    itemUpdaterUtils->cleanupImageUploadDir(path(), this);
+    itemUpdaterUtils->cleanupImageUploadDir(imagePath);
 }
 bool Version::isCompatible(const std::string& inventoryPath)
 {
@@ -400,7 +578,7 @@ bool Version::isCompatible(const std::string& inventoryPath)
 std::string Version::getUpdateService(const std::string& inventoryPath)
 {
     return itemUpdaterUtils->getUpdateServiceWithArgs(
-        inventoryPath, path(), extendedVersion(), targetFilter);
+        inventoryPath, imagePath, extendedVersion(), targetFilter);
 }
 
 void Version::createLog(const std::string& messageID,

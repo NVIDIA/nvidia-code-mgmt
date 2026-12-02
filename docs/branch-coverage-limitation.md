@@ -601,18 +601,6 @@ are separate estimates and may overlap those totals instead of summing exactly.
 | Protocol/device error matrix paths | USB IO reads, writes, and error handling |                                      ~8% | Represents USB transfer failure combinations beyond practical UT scope; no production change. |
 | Compiler-generated arcs            | Local cleanup scaffolding                |                                      <1% | Estimate only; remaining generated arcs are not a production-code gap.                        |
 
-## `src/base_controller.cpp`
-
-- Total branches: 24
-- Covered: 21
-- Branch coverage: 87.5%
-- Uncovered count: 3
-
-| Limitation (type)                    | Affected functions/area                                      | Approx. % of file's branches not covered | Unblocked by (or Reason)                                                                             |
-| ------------------------------------ | ------------------------------------------------------------ | ---------------------------------------: | ---------------------------------------------------------------------------------------------------- |
-| Service lifecycle / DBus error paths | Core code-manager controller flow and DBus interaction paths |                                     ~13% | Requires process, DBus, or timer lifecycle failures beyond safe UT simulation; no production change. |
-| Compiler-generated arcs              | Local cleanup scaffolding                                    |                                      ~1% | Estimate only; remaining generated arcs are not a production-code gap.                               |
-
 ## `src/base_item_updater.cpp`
 
 - Total branches: 164
@@ -708,15 +696,3 @@ are separate estimates and may overlap those totals instead of summing exactly.
 | ------------------------------------ | ------------------------------------------ | ---------------------------------------: | ------------------------------------------------------------------------------------------- |
 | Service lifecycle / DBus error paths | Version inline helpers and state callbacks |                                      ~7% | Requires DBus and timer lifecycle failures beyond safe UT simulation; no production change. |
 | Compiler-generated arcs              | Header-inline helper scaffolding           |                                      ~1% | Estimate only; remaining generated arcs are not a production-code gap.                      |
-
-## `src/watch.cpp`
-
-- Total branches: 52
-- Covered: 49
-- Branch coverage: 94.2%
-- Uncovered count: 3
-
-| Limitation (type)                    | Affected functions/area                               | Approx. % of file's branches not covered | Unblocked by (or Reason)                                                                       |
-| ------------------------------------ | ----------------------------------------------------- | ---------------------------------------: | ---------------------------------------------------------------------------------------------- |
-| Service lifecycle / DBus error paths | Watchdog timer, callback, and process-lifecycle paths |                                      ~6% | Requires timer and process lifecycle failures beyond safe UT simulation; no production change. |
-| Compiler-generated arcs              | Callback and cleanup scaffolding                      |                                      <1% | Estimate only; remaining generated arcs are not a production-code gap.                         |

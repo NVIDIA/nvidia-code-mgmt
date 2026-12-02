@@ -102,7 +102,7 @@ option('VHMC_STAGE_SCRIPT',
 option('VHMC_FIRMWARE_INVENTORY_ID',
        type: 'string',
        value: 'HGX_FW_BMC_0',
-       description: 'Firmware inventory Id that identifies vHMC in UpdatePolicy Targets')
+       description: 'Firmware inventory Id that identifies vHMC in StartUpdate Targets')
 
 option('VHMC_FIRMWARE_MANUFACTURER',
        type: 'string',

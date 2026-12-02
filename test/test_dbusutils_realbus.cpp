@@ -186,7 +186,6 @@ class RealBusUpdater : public BaseItemUpdater
     using BaseItemUpdater::getItemUpdaterInventoryPaths;
     using BaseItemUpdater::newDeviceAdded;
     using BaseItemUpdater::onInventoryChangedMsg;
-    using BaseItemUpdater::onReqActivationChangedMsg;
     using BaseItemUpdater::readDeviceDetails;
     using BaseItemUpdater::watchNewlyAddedDevice;
 
@@ -259,7 +258,6 @@ class FilteringRealBusUpdater : public RealBusUpdater
 class AssetRealBusUpdater : public RealBusUpdater
 {
   public:
-    using BaseItemUpdater::createVersion;
     using RealBusUpdater::RealBusUpdater;
 
     bool inventorySupported() override
@@ -350,12 +348,7 @@ TEST(DBUSUtilsRealBus, ExercisesSuccessPaths)
     auto* version = updater.findVersion("Version123");
     ASSERT_NE(version, nullptr);
 
-    auto activationChanged = makePropertiesChangedMessage(
-        bus, "/xyz/openbmc_project/software/Version123", ACTIVATE_INTERFACE,
-        Properties{{"RequestedActivation",
-                    NSActivation::convertRequestedActivationsToString(
-                        NSActivation::RequestedActivations::Active)}});
-    updater.onReqActivationChangedMsg(activationChanged.msg);
+    version->activation(Version::Status::Activating);
 
     EXPECT_EQ(version->activation(), Version::Status::Activating);
 
@@ -377,12 +370,7 @@ TEST(DBUSUtilsRealBus, JobRemovedIgnoresDifferentUnit)
     auto* version = updater.findVersion("Version123");
     ASSERT_NE(version, nullptr);
 
-    auto activationChanged = makePropertiesChangedMessage(
-        bus, "/xyz/openbmc_project/software/Version123", ACTIVATE_INTERFACE,
-        Properties{{"RequestedActivation",
-                    NSActivation::convertRequestedActivationsToString(
-                        NSActivation::RequestedActivations::Active)}});
-    updater.onReqActivationChangedMsg(activationChanged.msg);
+    version->activation(Version::Status::Activating);
     ASSERT_EQ(version->activation(), Version::Status::Activating);
 
     auto jobRemoved = makeJobRemovedMessage(bus, SYSTEMD_PATH, 1,
@@ -404,12 +392,7 @@ TEST(DBUSUtilsRealBus, JobRemovedIgnoresUnhandledResult)
     auto* version = updater.findVersion("Version123");
     ASSERT_NE(version, nullptr);
 
-    auto activationChanged = makePropertiesChangedMessage(
-        bus, "/xyz/openbmc_project/software/Version123", ACTIVATE_INTERFACE,
-        Properties{{"RequestedActivation",
-                    NSActivation::convertRequestedActivationsToString(
-                        NSActivation::RequestedActivations::Active)}});
-    updater.onReqActivationChangedMsg(activationChanged.msg);
+    version->activation(Version::Status::Activating);
     ASSERT_EQ(version->activation(), Version::Status::Activating);
 
     auto jobRemoved = makeJobRemovedMessage(bus, SYSTEMD_PATH, 1,
@@ -431,12 +414,7 @@ TEST(DBUSUtilsRealBus, JobRemovedDependencyMarksActivationFailed)
     auto* version = updater.findVersion("Version123");
     ASSERT_NE(version, nullptr);
 
-    auto activationChanged = makePropertiesChangedMessage(
-        bus, "/xyz/openbmc_project/software/Version123", ACTIVATE_INTERFACE,
-        Properties{{"RequestedActivation",
-                    NSActivation::convertRequestedActivationsToString(
-                        NSActivation::RequestedActivations::Active)}});
-    updater.onReqActivationChangedMsg(activationChanged.msg);
+    version->activation(Version::Status::Activating);
     ASSERT_EQ(version->activation(), Version::Status::Activating);
 
     auto jobRemoved = makeJobRemovedMessage(bus, SYSTEMD_PATH, 1,
@@ -458,12 +436,7 @@ TEST(DBUSUtilsRealBus, JobRemovedFailedMarksActivationFailed)
     auto* version = updater.findVersion("Version123");
     ASSERT_NE(version, nullptr);
 
-    auto activationChanged = makePropertiesChangedMessage(
-        bus, "/xyz/openbmc_project/software/Version123", ACTIVATE_INTERFACE,
-        Properties{{"RequestedActivation",
-                    NSActivation::convertRequestedActivationsToString(
-                        NSActivation::RequestedActivations::Active)}});
-    updater.onReqActivationChangedMsg(activationChanged.msg);
+    version->activation(Version::Status::Activating);
     ASSERT_EQ(version->activation(), Version::Status::Activating);
 
     auto jobRemoved = makeJobRemovedMessage(bus, SYSTEMD_PATH, 1,
@@ -488,11 +461,11 @@ TEST(DBUSUtilsRealBus, VersionCompatibilityRejectsModelMismatch)
     auto bus = sdbusplus::bus::new_default();
     AssetRealBusUpdater updater(bus);
 
-    auto version = updater.createVersion(
-        "/xyz/openbmc_project/software/Version123", "Version123", "Version123",
-        "uuid-1", "/tmp/image.bin", Version::Status::Ready);
+    Version version(bus, "Version123",
+                    "/xyz/openbmc_project/software/Version123", "uuid-1",
+                    "Model-A", "NVIDIA", NON_PLDM_DEFAULT_TIMEOUT, &updater);
 
-    EXPECT_FALSE(version->isCompatible(modelMismatchPath));
+    EXPECT_FALSE(version.isCompatible(modelMismatchPath));
 }
 
 TEST(DBUSUtilsRealBus, VersionCompatibilityRejectsManufacturerMismatch)
@@ -500,11 +473,11 @@ TEST(DBUSUtilsRealBus, VersionCompatibilityRejectsManufacturerMismatch)
     auto bus = sdbusplus::bus::new_default();
     AssetRealBusUpdater updater(bus);
 
-    auto version = updater.createVersion(
-        "/xyz/openbmc_project/software/Version123", "Version123", "Version123",
-        "uuid-1", "/tmp/image.bin", Version::Status::Ready);
+    Version version(bus, "Version123",
+                    "/xyz/openbmc_project/software/Version123", "uuid-1",
+                    "Model-A", "NVIDIA", NON_PLDM_DEFAULT_TIMEOUT, &updater);
 
-    EXPECT_FALSE(version->isCompatible(manufacturerMismatchPath));
+    EXPECT_FALSE(version.isCompatible(manufacturerMismatchPath));
 }
 
 TEST(DBUSUtilsRealBus,
@@ -513,11 +486,11 @@ TEST(DBUSUtilsRealBus,
     auto bus = sdbusplus::bus::new_default();
     AssetRealBusUpdater updater(bus);
 
-    auto version = updater.createVersion(
-        "/xyz/openbmc_project/software/Version123", "Version123", "Version123",
-        "uuid-1", "/tmp/image.bin", Version::Status::Ready);
+    Version version(bus, "Version123",
+                    "/xyz/openbmc_project/software/Version123", "uuid-1",
+                    "Model-A", "NVIDIA", NON_PLDM_DEFAULT_TIMEOUT, &updater);
 
-    EXPECT_TRUE(version->isCompatible(emptyManufacturerPath));
+    EXPECT_TRUE(version.isCompatible(emptyManufacturerPath));
 }
 
 TEST(DBUSUtilsRealBus, RecoveryPackageReadsThePublishedRecord)
@@ -527,10 +500,7 @@ TEST(DBUSUtilsRealBus, RecoveryPackageReadsThePublishedRecord)
 
     updater.waitForRecoveryPackage();
 
-    auto paths = updater.getPathsToMonitor();
-    ASSERT_EQ(paths.size(), 1u);
-    EXPECT_EQ(paths[0], std::filesystem::path(IMG_UPLOAD_DIR_BASE) /
-                            "GlacierCrisisRecovery" / "glacier-uuid");
+    EXPECT_EQ(updater.getUUID("GlacierRecovery", "Nvidia"), "glacier-uuid");
 }
 
 } // namespace

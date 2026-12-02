@@ -96,7 +96,7 @@ class DebugTokenEraseItemUpdater : public BaseItemUpdater
         args += "\\x20";
         args += std::to_string(debugTokenErase);
         args += "\\x20";
-        args += version;
+        args += "0.0"; // updateDebugToken takes a version, erase ignores it
         // args += "\\x20";
         std::replace(args.begin(), args.end(), '/', '-');
         return args;

@@ -5,7 +5,11 @@
 
 #include "config.h"
 
+#include <libpldm/edac.h>
+#include <libpldm/firmware_update.h>
+#include <sys/mman.h>
 #include <systemd/sd-bus.h>
+#include <unistd.h>
 
 #include <sdbusplus/test/sdbus_mock.hpp>
 
@@ -20,6 +24,8 @@
 #undef private
 #undef protected
 
+#include <xyz/openbmc_project/Common/error.hpp>
+
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
@@ -33,6 +39,9 @@ using ::testing::_;
 using ::testing::NiceMock;
 using namespace nvidia::software::updater;
 namespace softwareServer = sdbusplus::xyz::openbmc_project::Software::server;
+namespace commonError = sdbusplus::xyz::openbmc_project::Common::Error;
+namespace updateError =
+    sdbusplus::xyz::openbmc_project::Software::Update::Error;
 
 namespace
 {
@@ -56,6 +65,108 @@ OwnedMessage makeSignalMessage(sdbusplus::bus_t& bus, const char* path,
     return owned;
 }
 
+std::string le(uint64_t value, size_t size)
+{
+    std::string bytes;
+    for (; size > 0; --size, value >>= 8)
+    {
+        bytes += static_cast<char>(value & 0xFF);
+    }
+    return bytes;
+}
+
+std::string unhex(const std::string& hex)
+{
+    std::string bytes;
+    for (size_t i = 0; i < hex.size(); i += 2)
+    {
+        bytes += static_cast<char>(std::stoi(hex.substr(i, 2), nullptr, 16));
+    }
+    return bytes;
+}
+
+struct Record
+{
+    std::string uuid;               // hex
+    std::vector<size_t> components; // applicable component indexes
+    std::string apsku{};            // data of an APSKU descriptor, if any
+};
+
+struct Image
+{
+    uint16_t id;
+    std::string version;
+    std::string data;
+};
+
+/* A PLDM firmware package with header format revision FR0<rev>H, laid out as
+ * pldmd reads it: from FR03H on with a downstream device, and on FR04H with
+ * reference manifests and ComponentOpaqueDataLength, which StartUpdate must
+ * all skip. */
+std::string pldmPackage(uint8_t rev, const std::vector<Record>& records,
+                        const std::vector<Image>& images)
+{
+    const uint8_t identifiers[][16] = {PLDM_PACKAGE_HEADER_IDENTIFIER_V1_0,
+                                       PLDM_PACKAGE_HEADER_IDENTIFIER_V1_1,
+                                       PLDM_PACKAGE_HEADER_IDENTIFIER_V1_2,
+                                       PLDM_PACKAGE_HEADER_IDENTIFIER_V1_3};
+    // A firmware or downstream device record: both have this layout
+    auto record = [&](const Record& r) {
+        uint16_t bitmap = 0;
+        for (auto c : r.components)
+        {
+            bitmap |= 1 << c;
+        }
+        auto descriptors = le(2, 2) + le(r.uuid.size() / 2, 2) + unhex(r.uuid);
+        if (!r.apsku.empty())
+        {
+            descriptors += le(0xFFFF, 2) + le(7 + r.apsku.size(), 2) +
+                           le(1, 1) + le(5, 1) + "APSKU" + r.apsku;
+        }
+        auto body = le(1 + !r.apsku.empty(), 1) + le(0, 4) + le(1, 1) +
+                    le(1, 1) + le(2, 2) + (rev >= 4 ? le(2, 4) : "") +
+                    le(bitmap, 2) + "s" + descriptors + "pd" +
+                    (rev >= 4 ? "rm" : "");
+        return le(body.size() + 2, 2) + body;
+    };
+    auto header = [&](size_t size) {
+        auto h = std::string(identifiers[rev - 1], identifiers[rev - 1] + 16) +
+                 le(rev, 1) + le(size, 2) + std::string(13, '\0') + le(16, 2) +
+                 le(1, 1) + le(3, 1) + "pkg" + le(records.size(), 1);
+        for (const auto& r : records)
+        {
+            h += record(r);
+        }
+        if (rev >= 3)
+        {
+            h += le(1, 1) + record({std::string(32, 'd'), {0}});
+        }
+        h += le(images.size(), 2);
+        auto offset = size;
+        for (const auto& [id, version, data] : images)
+        {
+            h += le(0, 2) + le(id, 2) + le(0xFFFFFFFF, 4) + le(0, 4) +
+                 le(offset, 4) + le(data.size(), 4) + le(1, 1) +
+                 le(version.size(), 1) + version + (rev >= 4 ? le(0, 4) : "");
+            offset += data.size();
+        }
+        return h + le(0, rev >= 4 ? 8 : 4); // the checksums, set below
+    };
+    auto size = header(0).size();
+    auto package = header(size);
+    for (const auto& image : images)
+    {
+        package += image.data;
+    }
+    auto crc = [&](size_t from, size_t to) {
+        return le(pldm_edac_crc32(package.data() + from, to - from), 4);
+    };
+    auto checksums = rev >= 4 ? crc(0, size - 8) + crc(size, package.size())
+                              : crc(0, size - 4);
+    return package.replace(size - checksums.size(), checksums.size(),
+                           checksums);
+}
+
 class FakeItemUpdater : public BaseItemUpdater
 {
   public:
@@ -67,8 +178,13 @@ class FakeItemUpdater : public BaseItemUpdater
     std::vector<std::string> inventoryPaths{};
     std::string serviceName{"xyz.openbmc_project.FakeUpdater"};
     std::string updaterName{"TestUpdater"};
+    std::string sku;
     std::string dbusService{"xyz.openbmc_project.FakeInventory"};
+    std::filesystem::path uploadDir{
+        std::filesystem::temp_directory_path() /
+        ("version-test-" + std::to_string(getpid()) + "/")};
     TargetFilter filter{TargetFilterType::UpdateAll, {}};
+    std::vector<sdbusplus::object_path> lastTargets;
     mutable int cleanupCalls = 0;
     std::vector<std::string> readDeviceCalls;
     mutable std::string lastCleanupPath;
@@ -95,8 +211,12 @@ class FakeItemUpdater : public BaseItemUpdater
         return serviceName;
     }
 
-    void cleanupImageUploadDir(const std::filesystem::path& path,
-                               Version*) const override
+    std::string getImageUploadDir() const override
+    {
+        return uploadDir;
+    }
+
+    void cleanupImageUploadDir(const std::filesystem::path& path) const override
     {
         ++cleanupCalls;
         lastCleanupPath = path.string();
@@ -135,9 +255,10 @@ class FakeItemUpdater : public BaseItemUpdater
         return dbusService;
     }
 
-    TargetFilter
-        applyTargetFilters(const std::vector<sdbusplus::object_path>&) override
+    TargetFilter applyTargetFilters(
+        const std::vector<sdbusplus::object_path>& targets) override
     {
+        lastTargets = targets;
         return filter;
     }
 
@@ -178,6 +299,11 @@ class FakeItemUpdater : public BaseItemUpdater
         return it == deviceNames.end() ? updaterName : it->second;
     }
 
+    std::string getSKU() const override
+    {
+        return sku;
+    }
+
     std::string getVersion(const std::string&) const override
     {
         return {};
@@ -207,18 +333,55 @@ class VersionTest : public testing::Test
     NiceMock<sdbusplus::SdBusMock> sdbusMock;
     sdbusplus::bus_t bus = sdbusplus::get_mocked_new(&sdbusMock);
     FakeItemUpdater itemUpdaterUtils{bus};
-    std::string erasedVersionId;
+    std::vector<int> fds;
+    std::string uuid{"00112233445566778899aabbccddeeff"};
 
-    std::unique_ptr<Version> makeVersion(
-        const std::string& filePath = "/tmp/test-image.bin",
-        const Version::Status& activationStatus = Version::Status::Ready,
-        const std::string& uniqueId = "uuid-1")
+    void TearDown() override
+    {
+        std::filesystem::remove_all(itemUpdaterUtils.uploadDir);
+        for (int fd : fds)
+        {
+            close(fd);
+        }
+    }
+
+    std::unique_ptr<Version> makeVersion()
     {
         return std::make_unique<Version>(
-            bus, "1.2.3", "/xyz/openbmc_project/software/test", uniqueId,
-            "TestUpdater_123", filePath, activationStatus, "Model-A", "NVIDIA",
-            [this](std::string versionId) { erasedVersionId = versionId; },
-            itemUpdaterUtils.timeout, &itemUpdaterUtils);
+            bus, "1.2.3", "/xyz/openbmc_project/software/test", uuid, "Model-A",
+            "NVIDIA", itemUpdaterUtils.timeout, &itemUpdaterUtils);
+    }
+
+    /* A package fd holding the given bytes, as pldmd passes it */
+    sdbusplus::message::unix_fd package(const std::string& bytes)
+    {
+        int fd = memfd_create("package", 0);
+        fds.push_back(fd);
+        EXPECT_EQ(write(fd, bytes.data(), bytes.size()),
+                  static_cast<ssize_t>(bytes.size()));
+        return fd;
+    }
+
+    sdbusplus::object_path
+        startUpdate(Version& version, const std::string& bytes,
+                    std::vector<sdbusplus::object_path> targets = {})
+    {
+        return version.startUpdate(
+            package(bytes),
+            sdbusplus::common::xyz::openbmc_project::software::ApplyTime::
+                RequestedApplyTimes::Immediate,
+            false, targets, false);
+    }
+
+    std::string staged(const std::string& file = "image") const
+    {
+        return readFile(itemUpdaterUtils.uploadDir / uuid / file);
+    }
+
+    static std::string readFile(const std::filesystem::path& path)
+    {
+        std::ifstream in(path, std::ios::binary);
+        return {std::istreambuf_iterator<char>(in), {}};
     }
 
     std::vector<std::string> appendedStrings;
@@ -277,35 +440,13 @@ TEST_F(VersionTest, SoftwareVersionSetsPurpose)
 TEST_F(VersionTest, HelperObjectsConstructWithoutThrowing)
 {
     SoftwareSettings settings(bus, "/xyz/openbmc_project/software/settings");
-    UpdatePolicy policy(bus, "/xyz/openbmc_project/software/policy");
     DeviceSKU sku(bus, "/xyz/openbmc_project/software/sku");
 
-    policy.forceUpdate(true);
-    EXPECT_TRUE(policy.forceUpdate());
     (void)settings;
     (void)sku;
 }
 
-TEST_F(VersionTest, DeleteInvokesEraseCallback)
-{
-    auto version = makeVersion();
-    version->deleteObject->delete_();
-    EXPECT_EQ(erasedVersionId, "TestUpdater_123");
-}
-
-TEST_F(VersionTest, DeleteWithoutEraseCallbackDoesNothing)
-{
-    Version version(bus, "1.2.3", "/xyz/openbmc_project/software/noerase",
-                    "uuid-1", "TestUpdater_123", "/tmp/test-image.bin",
-                    Version::Status::Ready, "Model-A", "NVIDIA", {},
-                    itemUpdaterUtils.timeout, &itemUpdaterUtils);
-
-    EXPECT_NO_THROW(version.deleteObject->delete_());
-    EXPECT_TRUE(erasedVersionId.empty());
-}
-
-// ========================== activation/requestedActivation
-// ==========================
+// ========================== activation ==========================
 
 TEST_F(VersionTest, ActivationResetsProgressForNonActivatingStates)
 {
@@ -318,18 +459,31 @@ TEST_F(VersionTest, ActivationResetsProgressForNonActivatingStates)
     EXPECT_EQ(version->activationProgress, nullptr);
 }
 
-TEST_F(VersionTest, ActivationWithEmptyPathKeepsPreviousStatus)
+TEST_F(VersionTest, ConstructorPublishesActiveWithoutASignal)
 {
-    auto version = makeVersion("", Version::Status::Ready);
-    EXPECT_EQ(version->activation(Version::Status::Activating),
-              Version::Status::Ready);
+    // pldmd waits for Activation=Active on this object; an updater that
+    // restarts during an activation must not look like a finished update.
+    EXPECT_CALL(sdbusMock, sd_bus_emit_properties_changed_strv(_, _, _, _))
+        .Times(testing::AnyNumber());
+    EXPECT_CALL(
+        sdbusMock,
+        sd_bus_emit_properties_changed_strv(
+            _, _, testing::StrEq("xyz.openbmc_project.Software.Activation"), _))
+        .Times(0);
+
+    auto version = makeVersion();
+    EXPECT_EQ(version->activation(), Version::Status::Active);
+    EXPECT_EQ(version->uuid(), uuid);
+    EXPECT_EQ(version->extendedVersion(), "1.2.3");
+    EXPECT_EQ(version->timeout(), itemUpdaterUtils.timeout);
 }
 
 TEST_F(VersionTest, ActivationFailsWhenVerificationFails)
 {
     itemUpdaterUtils.verifyNeeded = true;
 
-    auto version = makeVersion("/tmp/to-verify.bin");
+    auto version = makeVersion();
+    version->imagePath = "/tmp/to-verify.bin";
     EXPECT_EQ(version->activation(Version::Status::Activating),
               Version::Status::Failed);
     EXPECT_EQ(itemUpdaterUtils.lastCleanupPath, "/tmp/to-verify.bin");
@@ -337,86 +491,9 @@ TEST_F(VersionTest, ActivationFailsWhenVerificationFails)
 
 TEST_F(VersionTest, ActivationFailsWhenNoInventoryPathExists)
 {
-    auto version = makeVersion("/tmp/test-image.bin");
+    auto version = makeVersion();
     EXPECT_EQ(version->activation(Version::Status::Activating),
               Version::Status::Failed);
-}
-
-TEST_F(VersionTest, RequestedActivationFinishesImmediatelyForUpdateNone)
-{
-    itemUpdaterUtils.inventoryPaths = {"/xyz/openbmc_project/inventory/gpu0"};
-    itemUpdaterUtils.filter = {TargetFilterType::UpdateNone, {}};
-
-    auto version = makeVersion("/tmp/test-image.bin");
-    EXPECT_EQ(version->requestedActivation(
-                  softwareServer::Activation::RequestedActivations::Active),
-              softwareServer::Activation::RequestedActivations::Active);
-    EXPECT_EQ(version->activation(), Version::Status::Active);
-    EXPECT_EQ(itemUpdaterUtils.cleanupCalls, 1);
-}
-
-TEST_F(VersionTest, RequestedActivationRetriesAfterTerminalFailure)
-{
-    // With no device inventory, startActivation() bails to Failed. A terminal
-    // failure must not latch RequestedActivation at Active, otherwise the
-    // guard in requestedActivation() would treat the next Active request as a
-    // duplicate and silently drop the retry. The first attempt should clean up
-    // once, and a second Active request should be allowed to run again.
-    auto version = makeVersion("/tmp/test-image.bin");
-
-    version->requestedActivation(
-        softwareServer::Activation::RequestedActivations::Active);
-    EXPECT_EQ(version->activation(), Version::Status::Failed);
-    auto cleanupCalls = itemUpdaterUtils.cleanupCalls;
-
-    version->requestedActivation(
-        softwareServer::Activation::RequestedActivations::Active);
-    EXPECT_GT(itemUpdaterUtils.cleanupCalls, cleanupCalls);
-}
-
-TEST_F(VersionTest, RequestedActivationFromActivatingStateDoesNotRestart)
-{
-    // A device must be present so the transition into Activating succeeds
-    // instead of bailing on the empty-inventory cleanup path. The version is
-    // driven into Activating AFTER construction, since startActivation()
-    // dereferences updatePolicy, which is only built once the constructor
-    // finishes.
-    itemUpdaterUtils.inventoryPaths = {"/xyz/openbmc_project/inventory/gpu0"};
-    itemUpdaterUtils.inventorySupportedValue = false;
-
-    auto version = makeVersion("/tmp/test-image.bin");
-    EXPECT_EQ(version->activation(Version::Status::Activating),
-              Version::Status::Activating);
-
-    EXPECT_EQ(version->requestedActivation(
-                  softwareServer::Activation::RequestedActivations::Active),
-              softwareServer::Activation::RequestedActivations::Active);
-    EXPECT_EQ(itemUpdaterUtils.cleanupCalls, 0);
-    EXPECT_TRUE(itemUpdaterUtils.readDeviceCalls.empty());
-}
-
-TEST_F(VersionTest, RequestedActivationRestartsFromFailedState)
-{
-    itemUpdaterUtils.inventoryPaths = {"/xyz/openbmc_project/inventory/gpu0"};
-    itemUpdaterUtils.inventorySupportedValue = false;
-
-    auto version = makeVersion("/tmp/test-image.bin", Version::Status::Failed);
-    EXPECT_EQ(version->requestedActivation(
-                  softwareServer::Activation::RequestedActivations::Active),
-              softwareServer::Activation::RequestedActivations::Active);
-    EXPECT_EQ(version->activation(), Version::Status::Activating);
-}
-
-TEST_F(VersionTest, RequestedActivationRestartsFromActiveState)
-{
-    itemUpdaterUtils.inventoryPaths = {"/xyz/openbmc_project/inventory/gpu0"};
-    itemUpdaterUtils.inventorySupportedValue = false;
-
-    auto version = makeVersion("/tmp/test-image.bin", Version::Status::Active);
-    EXPECT_EQ(version->requestedActivation(
-                  softwareServer::Activation::RequestedActivations::Active),
-              softwareServer::Activation::RequestedActivations::Active);
-    EXPECT_EQ(version->activation(), Version::Status::Activating);
 }
 
 TEST_F(VersionTest, StartActivationHonorsUpdateAllTogether)
@@ -426,7 +503,7 @@ TEST_F(VersionTest, StartActivationHonorsUpdateAllTogether)
     itemUpdaterUtils.updateTogether = true;
     itemUpdaterUtils.inventorySupportedValue = false;
 
-    auto version = makeVersion("/tmp/test-image.bin");
+    auto version = makeVersion();
     EXPECT_EQ(version->startActivation(), Version::Status::Activating);
     ASSERT_NE(version->activationProgress, nullptr);
     EXPECT_EQ(version->activationProgress->progress(), 10);
@@ -439,7 +516,7 @@ TEST_F(VersionTest, ActivationProcessesMultipleDevicesAndCompletes)
     itemUpdaterUtils.inventoryPaths = {"/xyz/openbmc_project/inventory/gpu0",
                                        "/xyz/openbmc_project/inventory/gpu1"};
 
-    auto version = makeVersion("/tmp/test-image.bin");
+    auto version = makeVersion();
     EXPECT_EQ(version->activation(Version::Status::Activating),
               Version::Status::Activating);
     ASSERT_NE(version->activationProgress, nullptr);
@@ -464,7 +541,7 @@ TEST_F(VersionTest, ActivationLogsTaskMessagesWhenUpdaterReportsThem)
     itemUpdaterUtils.reportsTaskMessagesValue = true;
     captureAppendedStrings();
 
-    auto version = makeVersion("/tmp/test-image.bin");
+    auto version = makeVersion();
     EXPECT_EQ(version->activation(Version::Status::Activating),
               Version::Status::Activating);
     EXPECT_EQ(version->deviceQueue.size(), 1u);
@@ -488,7 +565,7 @@ TEST_F(VersionTest, ActivationLogsNoTaskMessagesWhenUpdaterDoesNotReportThem)
     itemUpdaterUtils.requiresActivationCycleValue = true;
     captureAppendedStrings();
 
-    auto version = makeVersion("/tmp/test-image.bin");
+    auto version = makeVersion();
     EXPECT_EQ(version->activation(Version::Status::Activating),
               Version::Status::Activating);
 
@@ -514,7 +591,7 @@ TEST_F(VersionTest, ActivationLogsNoTaskMessagesForFilteredOutDevice)
     itemUpdaterUtils.skippedDevices = {"/xyz/openbmc_project/inventory/gpu0"};
     captureAppendedStrings();
 
-    auto version = makeVersion("/tmp/test-image.bin");
+    auto version = makeVersion();
     EXPECT_EQ(version->activation(Version::Status::Activating),
               Version::Status::Activating);
 
@@ -543,7 +620,7 @@ TEST_F(VersionTest, FilteredOutDeviceAddsNoSuccessOnAMultiDeviceUpdate)
         {"/xyz/openbmc_project/inventory/cpld_2", "FW_CPLD_2"}};
     captureAppendedStrings();
 
-    auto version = makeVersion("/tmp/test-image.bin");
+    auto version = makeVersion();
     EXPECT_EQ(version->activation(Version::Status::Activating),
               Version::Status::Activating);
     EXPECT_EQ(version->deviceQueue.size(), 2u);
@@ -570,7 +647,7 @@ TEST_F(VersionTest, TaskMessagesNameTheDeviceNotTheItemUpdater)
         {"/xyz/openbmc_project/inventory/cpld_1", "FW_CPLD_1"}};
     captureAppendedStrings();
 
-    auto version = makeVersion("/tmp/test-image.bin");
+    auto version = makeVersion();
     EXPECT_EQ(version->activation(Version::Status::Activating),
               Version::Status::Activating);
     EXPECT_NO_THROW(version->onUpdateDone());
@@ -592,7 +669,7 @@ TEST_F(VersionTest,
     itemUpdaterUtils.requiresActivationCycleValue = true;
     captureAppendedStrings();
 
-    auto version = makeVersion("/tmp/test-image.bin");
+    auto version = makeVersion();
     EXPECT_EQ(version->activation(Version::Status::Activating),
               Version::Status::Activating);
     EXPECT_EQ(version->deviceQueue.size(), 1u);
@@ -611,7 +688,7 @@ TEST_F(VersionTest, FinishActivationSkipsAwaitToActivateWhenNoDeviceUpdated)
 
     // finishActivation() also runs when target filtering selected no device.
     // updatedDevices stays empty there, so no activation cycle is claimed.
-    auto version = makeVersion("/tmp/test-image.bin", Version::Status::Ready);
+    auto version = makeVersion();
     version->activationProgress =
         std::make_unique<ActivationProgress>(bus, version->objPath);
 
@@ -630,7 +707,7 @@ TEST_F(VersionTest, TransferFailedNamesTheDeviceNotTheItemUpdater)
         {"/xyz/openbmc_project/inventory/cpld_1", "FW_CPLD_1"}};
     captureAppendedStrings();
 
-    auto version = makeVersion("/tmp/test-image.bin");
+    auto version = makeVersion();
     EXPECT_EQ(version->activation(Version::Status::Activating),
               Version::Status::Activating);
 
@@ -645,11 +722,10 @@ TEST_F(VersionTest, TransferFailedNamesTheDeviceNotTheItemUpdater)
 
 TEST_F(VersionTest, OnUpdateFailedClearsQueueAndCleansUp)
 {
-    // Construct in Ready so the constructor does not run startActivation();
-    // the queue and progress are set up by hand to isolate the single cleanup
-    // performed by onUpdateFailed().
+    // The queue and progress are set up by hand to isolate the single
+    // cleanup performed by onUpdateFailed().
     itemUpdaterUtils.inventoryPaths = {"/xyz/openbmc_project/inventory/gpu0"};
-    auto version = makeVersion("/tmp/test-image.bin", Version::Status::Ready);
+    auto version = makeVersion();
     version->activationProgress =
         std::make_unique<ActivationProgress>(bus, version->objPath);
     version->deviceQueue.push("/xyz/openbmc_project/inventory/gpu0");
@@ -665,7 +741,7 @@ TEST_F(VersionTest, OnUpdateFailedClearsQueueAndCleansUp)
 
 TEST_F(VersionTest, DoUpdateWithEmptyQueueFinishesActivation)
 {
-    auto version = makeVersion("/tmp/test-image.bin", Version::Status::Ready);
+    auto version = makeVersion();
     version->activationProgress =
         std::make_unique<ActivationProgress>(bus, version->objPath);
 
@@ -676,10 +752,10 @@ TEST_F(VersionTest, DoUpdateWithEmptyQueueFinishesActivation)
 
 TEST_F(VersionTest, OnUpdateDoneWithoutProgressDoesNothing)
 {
-    auto version = makeVersion("/tmp/test-image.bin", Version::Status::Ready);
+    auto version = makeVersion();
 
     version->onUpdateDone();
-    EXPECT_EQ(version->activation(), Version::Status::Ready);
+    EXPECT_EQ(version->activation(), Version::Status::Active);
 }
 
 TEST_F(VersionTest, ActivationFailsWhenSystemdStartFails)
@@ -690,7 +766,7 @@ TEST_F(VersionTest, ActivationFailsWhenSystemdStartFails)
     EXPECT_CALL(sdbusMock, sd_bus_call(nullptr, nullptr, _, _, nullptr))
         .WillRepeatedly(::testing::Return(-EIO));
 
-    auto version = makeVersion("/tmp/test-image.bin");
+    auto version = makeVersion();
     EXPECT_EQ(version->activation(Version::Status::Activating),
               Version::Status::Failed);
     EXPECT_EQ(itemUpdaterUtils.cleanupCalls, 1);
@@ -701,7 +777,7 @@ TEST_F(VersionTest, DoUpdateReturnsTrueWhenSystemdStartSucceeds)
 {
     itemUpdaterUtils.inventorySupportedValue = false;
 
-    auto version = makeVersion("/tmp/test-image.bin");
+    auto version = makeVersion();
     EXPECT_TRUE(version->doUpdate("/xyz/openbmc_project/inventory/gpu0"));
     EXPECT_EQ(version->currentUpdatingDevice,
               "/xyz/openbmc_project/inventory/gpu0");
@@ -712,7 +788,7 @@ TEST_F(VersionTest, StartActivationReusesExistingActivationProgress)
     itemUpdaterUtils.inventoryPaths = {"/xyz/openbmc_project/inventory/gpu0"};
     itemUpdaterUtils.inventorySupportedValue = false;
 
-    auto version = makeVersion("/tmp/test-image.bin");
+    auto version = makeVersion();
     version->activationProgress =
         std::make_unique<ActivationProgress>(bus, version->objPath);
     auto* progress = version->activationProgress.get();
@@ -720,6 +796,193 @@ TEST_F(VersionTest, StartActivationReusesExistingActivationProgress)
     EXPECT_EQ(version->startActivation(), Version::Status::Activating);
     EXPECT_EQ(version->activationProgress.get(), progress);
     EXPECT_EQ(version->activationProgress->progress(), 10);
+}
+
+// ========================== StartUpdate ==========================
+
+TEST_F(VersionTest, StartUpdateStagesOneComponentAsAFile)
+{
+    itemUpdaterUtils.inventoryPaths = {"/xyz/openbmc_project/inventory/gpu0"};
+    itemUpdaterUtils.inventorySupportedValue = false;
+    itemUpdaterUtils.filter = {TargetFilterType::UpdateSelected, {"gpu0"}};
+    auto stale = itemUpdaterUtils.uploadDir / uuid / "stale";
+    std::filesystem::create_directories(stale);
+    std::vector<sdbusplus::object_path> targets{
+        sdbusplus::object_path("/xyz/openbmc_project/inventory/gpu0")};
+
+    auto version = makeVersion();
+    EXPECT_EQ(
+        startUpdate(*version,
+                    pldmPackage(1, {{uuid, {1}}},
+                                {{1, "1.0", "other"}, {7, "2.0", "image"}}),
+                    targets),
+        sdbusplus::object_path("/xyz/openbmc_project/software/test"));
+
+    EXPECT_EQ(staged(), "image");
+    EXPECT_FALSE(std::filesystem::exists(stale));
+    EXPECT_EQ(version->extendedVersion(), "2.0");
+    EXPECT_EQ(itemUpdaterUtils.lastTargets, targets);
+    EXPECT_EQ(itemUpdaterUtils.lastUpdateFilter.type,
+              TargetFilterType::UpdateSelected);
+    EXPECT_EQ(itemUpdaterUtils.lastUpdateImagePath,
+              (itemUpdaterUtils.uploadDir / uuid / "image").string());
+    EXPECT_EQ(version->activation(), Version::Status::Activating);
+}
+
+TEST_F(VersionTest, StartUpdateStagesSeveralComponentsInIdDirectories)
+{
+    itemUpdaterUtils.inventoryPaths = {"/xyz/openbmc_project/inventory/gpu0"};
+    itemUpdaterUtils.inventorySupportedValue = false;
+
+    auto version = makeVersion();
+    startUpdate(
+        *version,
+        pldmPackage(4, {{uuid, {0, 2}}},
+                    {{10, "1", "abc"}, {15, "x", "z"}, {20, "\t2", "de"}}));
+
+    EXPECT_EQ(staged("10/image"), "abc");
+    EXPECT_EQ(staged("20/image"), "de");
+    EXPECT_EQ(version->extendedVersion(), " 2");
+    EXPECT_EQ(itemUpdaterUtils.lastUpdateImagePath,
+              (itemUpdaterUtils.uploadDir / uuid).string());
+    EXPECT_EQ(version->activation(), Version::Status::Activating);
+}
+
+TEST_F(VersionTest, StartUpdateTakesTheLastRecordForItsUuidAndSku)
+{
+    // A record with an APSKU only matches an updater with that SKU
+    auto pkg = pldmPackage(4,
+                           {{uuid, {0}},
+                            {uuid, {1}, unhex("0102030A")},
+                            {uuid, {2}, unhex("05060708")},
+                            {std::string(32, 'f'), {2}}},
+                           {{1, "1", "a"}, {2, "2", "b"}, {3, "3", "c"}});
+
+    auto version = makeVersion();
+    startUpdate(*version, pkg);
+    EXPECT_EQ(staged(), "a");
+    itemUpdaterUtils.sku = "0x0102030a";
+    startUpdate(*version, pkg);
+    EXPECT_EQ(staged(), "b");
+}
+
+TEST_F(VersionTest, StartUpdateLeavesTheDebugTokenToTheInstallUpdater)
+{
+    auto pkg =
+        pldmPackage(1, {{uuid, {0}}, {uuid, {1, 2}}},
+                    {{1, "1", "a"}, {0xDEAD, "t", "token"}, {3, "3", "c"}});
+
+    auto version = makeVersion();
+    startUpdate(*version, pkg);
+    EXPECT_EQ(staged(), "a");
+    itemUpdaterUtils.updaterName = DEBUG_TOKEN_INSTALL_NAME;
+    startUpdate(*version, pkg);
+    EXPECT_EQ(staged(), "token");
+    EXPECT_EQ(version->extendedVersion(), "t");
+}
+
+TEST_F(VersionTest, StartUpdateOfDebugTokenEraseIgnoresThePackage)
+{
+    itemUpdaterUtils.inventoryPaths = {"/xyz/openbmc_project/inventory/gpu0"};
+    itemUpdaterUtils.inventorySupportedValue = false;
+    itemUpdaterUtils.updaterName = DEBUG_TOKEN_ERASE_NAME;
+
+    auto version = makeVersion();
+    startUpdate(*version, "no package");
+    EXPECT_EQ(version->activation(), Version::Status::Activating);
+    EXPECT_EQ(version->extendedVersion(), "1.2.3");
+    EXPECT_FALSE(std::filesystem::exists(itemUpdaterUtils.uploadDir / uuid));
+}
+
+TEST_F(VersionTest, StartUpdateIsRefusedWhileActivating)
+{
+    itemUpdaterUtils.inventoryPaths = {"/xyz/openbmc_project/inventory/gpu0"};
+    itemUpdaterUtils.inventorySupportedValue = false;
+
+    auto version = makeVersion();
+    startUpdate(*version, pldmPackage(1, {{uuid, {0}}}, {{1, "1", "abc"}}));
+    ASSERT_EQ(version->activation(), Version::Status::Activating);
+
+    EXPECT_THROW(
+        startUpdate(*version, pldmPackage(1, {{uuid, {0}}}, {{1, "2", "xyz"}})),
+        commonError::Unavailable);
+    EXPECT_EQ(staged(), "abc");
+    EXPECT_EQ(version->extendedVersion(), "1");
+}
+
+TEST_F(VersionTest, StartUpdateRejectsAPackageWithoutItsRecord)
+{
+    auto version = makeVersion();
+    EXPECT_THROW(
+        startUpdate(*version, pldmPackage(1, {{std::string(32, 'f'), {0}}},
+                                          {{1, "1", "a"}})),
+        updateError::Incompatible);
+    EXPECT_EQ(itemUpdaterUtils.cleanupCalls, 0);
+    EXPECT_EQ(version->activation(), Version::Status::Active);
+}
+
+TEST_F(VersionTest, StartUpdateRejectsAMalformedPackage)
+{
+    auto pkg = pldmPackage(1, {{uuid, {0}}}, {{1, "1", "abc"}});
+
+    auto version = makeVersion();
+    // A truncated header and a component past the end
+    for (const auto& bad : {pkg.substr(0, 40), pkg.substr(0, pkg.size() - 1)})
+    {
+        EXPECT_THROW(startUpdate(*version, bad), updateError::InvalidImage);
+    }
+    EXPECT_EQ(itemUpdaterUtils.cleanupCalls, 0);
+    EXPECT_EQ(version->activation(), Version::Status::Active);
+}
+
+TEST_F(VersionTest, StartUpdateAnswersAStagingFailureWithUnavailable)
+{
+    itemUpdaterUtils.uploadDir = "/proc/version-test/"; // mkdir fails there
+
+    auto version = makeVersion();
+    EXPECT_THROW(
+        startUpdate(*version, pldmPackage(1, {{uuid, {0}}}, {{1, "1", "a"}})),
+        commonError::Unavailable);
+    EXPECT_EQ(itemUpdaterUtils.cleanupCalls, 1);
+    EXPECT_EQ(version->activation(), Version::Status::Active);
+}
+
+TEST_F(VersionTest, StartUpdateAfterUpdateNoneRunsTheWorkerOnce)
+{
+    // A previous activation the targets turned into UpdateNone must not
+    // leave its device queued for the next one.
+    itemUpdaterUtils.inventoryPaths = {"/xyz/openbmc_project/inventory/gpu0"};
+    itemUpdaterUtils.inventorySupportedValue = false;
+    itemUpdaterUtils.filter = {TargetFilterType::UpdateNone, {}};
+    auto pkg = pldmPackage(1, {{uuid, {0}}}, {{1, "1", "abc"}});
+
+    auto version = makeVersion();
+    startUpdate(*version, pkg);
+    EXPECT_EQ(version->activation(), Version::Status::Active);
+    EXPECT_EQ(itemUpdaterUtils.cleanupCalls, 1);
+
+    itemUpdaterUtils.filter = {TargetFilterType::UpdateAll, {}};
+    startUpdate(*version, pkg);
+    EXPECT_EQ(version->activation(), Version::Status::Activating);
+    EXPECT_EQ(version->deviceQueue.size(), 1u);
+}
+
+TEST_F(VersionTest, StartUpdateSignalsAnEndStateEqualToTheLastOne)
+{
+    itemUpdaterUtils.inventoryPaths = {"/xyz/openbmc_project/inventory/gpu0"};
+    itemUpdaterUtils.inventorySupportedValue = false;
+    itemUpdaterUtils.filter = {TargetFilterType::UpdateNone, {}};
+    EXPECT_CALL(sdbusMock, sd_bus_emit_properties_changed_strv(_, _, _, _))
+        .Times(testing::AnyNumber());
+
+    auto version = makeVersion();
+    EXPECT_CALL(
+        sdbusMock,
+        sd_bus_emit_properties_changed_strv(
+            _, _, testing::StrEq("xyz.openbmc_project.Software.Activation"), _))
+        .Times(1);
+    startUpdate(*version, pldmPackage(1, {{uuid, {0}}}, {{1, "1", "abc"}}));
+    EXPECT_EQ(version->activation(), Version::Status::Active);
 }
 
 // ========================== compatibility / service helpers
@@ -813,7 +1076,8 @@ TEST_F(VersionTest, IsCompatibleFallsBackToTrueWhenManufacturerReadFails)
 
 TEST_F(VersionTest, GetUpdateServiceDelegatesToItemUpdaterUtils)
 {
-    auto version = makeVersion("/tmp/test-image.bin");
+    auto version = makeVersion();
+    version->imagePath = "/tmp/test-image.bin";
     itemUpdaterUtils.filter = {TargetFilterType::UpdateSelected, {"gpu0"}};
     version->targetFilter = itemUpdaterUtils.filter;
 
