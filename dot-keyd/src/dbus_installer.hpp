@@ -23,7 +23,7 @@
 #include <string>
 
 /**
- * Installs CAK via the nsmd D-Bus interface (useDefaultDbus mode).
+ * Installs CAK via the nsmd D-Bus interface (boards without an HMC).
  * Post-install verification polls the LPC snooper boot-progress property
  * rather than DOTState because nsmd does not reset DOTState on power-off.
  */

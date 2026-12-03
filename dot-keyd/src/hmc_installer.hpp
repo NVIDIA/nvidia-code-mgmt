@@ -57,6 +57,5 @@ class HmcInstaller : public DotInstaller
                                              const std::string& path,
                                              const std::string& body);
 
-    static std::string base64Encode(const std::string& input);
     std::pair<std::string, std::string> parseHost() const;
 };

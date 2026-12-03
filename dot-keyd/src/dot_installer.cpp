@@ -17,7 +17,6 @@
 
 #include "dot_installer.hpp"
 
-#include "binary_installer.hpp"
 #include "cak.hpp"
 #include "dbus_installer.hpp"
 #include "hmc_installer.hpp"
@@ -98,10 +97,7 @@ asio::awaitable<void> DotInstaller::run()
 // DotInstaller::doL1Reset (default — no-op)
 // ---------------------------------------------------------------------------
 
-/** Default L1 reset: no-op.  HmcInstaller overrides this to perform the
- *  reset via SSH + USB control transfer to the CPU.  DbusInstaller and
- *  BinaryInstaller will add USB-direct reset support once the HMC path is
- *  confirmed working. */
+/** Default L1 reset: no-op.  HmcInstaller and DbusInstaller override it. */
 asio::awaitable<void> DotInstaller::doL1Reset()
 {
     lg2::warning("L1 reset not implemented for this installer, skipping");

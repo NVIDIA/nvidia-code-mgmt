@@ -303,12 +303,6 @@ asio::awaitable<std::string> HmcInstaller::httpRequest(http::verb method,
         req.body() = body;
         req.prepare_payload();
     }
-    if (config_.hmc->username && config_.hmc->password)
-    {
-        req.set(http::field::authorization,
-                "Basic " + base64Encode(*config_.hmc->username + ":" +
-                                        *config_.hmc->password));
-    }
 
     stream.expires_after(std::chrono::milliseconds(kHmcRequestTimeoutMs));
     co_await http::async_write(stream, req, asio::use_awaitable);
@@ -537,25 +531,4 @@ std::pair<std::string, std::string> HmcInstaller::parseHost() const
         return {h.substr(0, colon), h.substr(colon + 1)};
     }
     return {h, "80"};
-}
-
-std::string HmcInstaller::base64Encode(const std::string& input)
-{
-    static constexpr std::string_view chars =
-        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    std::string result;
-    result.reserve(((input.size() + 2) / 3) * 4);
-    for (size_t i = 0; i < input.size(); i += 3)
-    {
-        uint32_t val = static_cast<uint8_t>(input[i]) << 16;
-        if (i + 1 < input.size())
-            val |= static_cast<uint8_t>(input[i + 1]) << 8;
-        if (i + 2 < input.size())
-            val |= static_cast<uint8_t>(input[i + 2]);
-        result += chars[(val >> 18) & 0x3f];
-        result += chars[(val >> 12) & 0x3f];
-        result += (i + 1 < input.size()) ? chars[(val >> 6) & 0x3f] : '=';
-        result += (i + 2 < input.size()) ? chars[val & 0x3f] : '=';
-    }
-    return result;
 }

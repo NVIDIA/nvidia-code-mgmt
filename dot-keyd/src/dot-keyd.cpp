@@ -43,7 +43,6 @@
 #include <iostream>
 #include <map>
 #include <memory>
-#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <tuple>
@@ -194,13 +193,6 @@ static Config applyCliOverrides(Config config, const Args& args)
     {
         config.keyStorePath = *args.keyStorePath;
     }
-    if (args.hmclessExec)
-    {
-        HmclessExecConfig exec;
-        exec.path = *args.hmclessExec;
-        exec.args = args.hmclessArgs;
-        config.hmclessExec = exec;
-    }
     return config;
 }
 
@@ -317,14 +309,10 @@ struct ServiceState
 };
 
 /** Returns the current CAK payload content for the CAKValue D-Bus property,
- *  or an empty string if readout is disabled, the file is absent, or invalid.
+ *  or an empty string if the file is absent or invalid.
  */
 static std::string readCakValue(const Config& config)
 {
-    if (!config.allowCakReadout)
-    {
-        return {};
-    }
     try
     {
         fs::path payloadFile = payloadPath(config.keyStorePath);
@@ -670,18 +658,6 @@ static int runService(const Args& args)
 // ---------------------------------------------------------------------------
 
 /** Splits a whitespace-delimited string into a vector of tokens. */
-static std::vector<std::string> splitArgs(const std::string& input)
-{
-    std::istringstream stream(input);
-    std::vector<std::string> out;
-    std::string token;
-    while (stream >> token)
-    {
-        out.push_back(token);
-    }
-    return out;
-}
-
 /** Parses command-line arguments into an Args struct. */
 static Args parseArgs(int argc, char** argv)
 {
@@ -692,8 +668,6 @@ static Args parseArgs(int argc, char** argv)
         {"delete", no_argument, nullptr, 0},
         {"cak", required_argument, nullptr, 0},
         {"key-store-path", required_argument, nullptr, 0},
-        {"hmcless-exec", required_argument, nullptr, 0},
-        {"hmcless-args", required_argument, nullptr, 0},
         {nullptr, 0, nullptr, 0},
     };
     int longIndex = 0;
@@ -724,14 +698,6 @@ static Args parseArgs(int argc, char** argv)
         else if (name == "key-store-path")
         {
             args.keyStorePath = optarg;
-        }
-        else if (name == "hmcless-exec")
-        {
-            args.hmclessExec = optarg;
-        }
-        else if (name == "hmcless-args")
-        {
-            args.hmclessArgs = splitArgs(optarg);
         }
     }
     return args;

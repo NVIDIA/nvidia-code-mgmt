@@ -27,7 +27,6 @@ executable(
     'src/dot_installer.cpp',
     'src/dbus_installer.cpp',
     'src/hmc_installer.cpp',
-    'src/binary_installer.cpp',
     'src/dot-keyd.cpp',
     cak_baked_key_hdr,
     include_directories: include_directories('.'),

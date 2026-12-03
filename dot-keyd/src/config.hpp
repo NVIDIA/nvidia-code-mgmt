@@ -34,7 +34,7 @@ constexpr const char* kDefaultPayloadFilename = "cak_payload.json";
 constexpr int kDefaultCakInstallRetries = 30;
 constexpr const char* kDefaultKeyStorePath = "/var/lib/dot-keyd";
 
-// D-Bus constants for useDefaultDbus mode
+// D-Bus names used by the nsmd (no-HMC) installer
 constexpr const char* kNsmService = "xyz.openbmc_project.NSM";
 constexpr const char* kDotActionIntf = "com.nvidia.Dot.Action";
 constexpr const char* kDotStateProp = "DOTState";
@@ -73,9 +73,6 @@ struct ExitCode
 struct HmcConfig
 {
     std::string host;
-    std::optional<std::string> username;
-    std::optional<std::string> password;
-    bool verifyTls{false};
     std::string dotCakInitPath{"/redfish/v1/Systems/HGX_Baseboard_0"};
     std::vector<std::string> installPaths{
         "/redfish/v1/Chassis/HGX_CPU_0/TrustedComponents/IRoT_CPU_0/Oem/"
@@ -91,12 +88,6 @@ struct HmcConfig
     };
 };
 
-struct HmclessExecConfig
-{
-    std::string path;
-    std::vector<std::string> args;
-};
-
 struct TimeoutsConfig
 {
     int installMs{kDefaultInstallTimeoutMs};
@@ -107,22 +98,12 @@ struct Config
 {
     fs::path keyStorePath;
     std::optional<HmcConfig> hmc;
-    std::optional<HmclessExecConfig> hmclessExec;
     bool useDefaultDbus{false};
     std::vector<std::string> dbusDotPaths;
     TimeoutsConfig timeouts;
     size_t maxCakBytes{kDefaultCakMaxBytes};
-    bool allowCakReadout{true};
     std::optional<int> minimumSecurityVersion;
     int cakInstallRetries{kDefaultCakInstallRetries};
-};
-
-struct RunResult
-{
-    int code{0};
-    std::string stdoutStr;
-    std::string stderrStr;
-    bool timedOut{false};
 };
 
 struct Args
@@ -131,6 +112,4 @@ struct Args
     bool deleteCak{false};
     std::optional<std::string> cakPath;
     std::optional<std::string> keyStorePath;
-    std::optional<std::string> hmclessExec;
-    std::vector<std::string> hmclessArgs;
 };
