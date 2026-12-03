@@ -19,6 +19,8 @@
 
 #include "dbusutils.hpp"
 
+#include <utility>
+
 std::string MCTPDiscoveryResource::getMCTPObjectPath()
 {
     auto dbusUtil = nvidia::software::updater::DBUSUtils(bus);
@@ -111,6 +113,37 @@ void MCTPDiscoveryResource::monitorMCTPEndpoint()
                     lg2::error(
                         "Failed to process MCTP interfacesRemoved signal: {ERROR}",
                         "ERROR", e);
+                }
+            });
+    }
+
+    if (!mctpOwnerChangedMatch)
+    {
+        mctpOwnerChangedMatch = std::make_unique<sdbusplus::bus::match_t>(
+            bus, MatchRules::nameOwnerChanged(mctpService),
+            [this](sdbusplus::message::message& msg) {
+                try
+                {
+                    std::string name, oldOwner, newOwner;
+                    msg.read(name, oldOwner, newOwner);
+
+                    // A disconnect can remove all endpoints without an
+                    // InterfacesRemoved signal from the old owner.
+                    auto path = newOwner.empty() ? std::string{}
+                                                 : getMCTPObjectPath();
+                    if (path == mctpObjectPath)
+                    {
+                        return;
+                    }
+
+                    mctpObjectPath = std::move(path);
+                    wasEnumeratedOnce = wasEnumeratedOnce || isDeviceEnumerated();
+                    updateHealth();
+                }
+                catch (const std::exception& e)
+                {
+                    lg2::error("Failed to process MCTP owner change: {ERROR}",
+                               "ERROR", e.what());
                 }
             });
     }

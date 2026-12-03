@@ -115,6 +115,7 @@ class MCTPDiscoveryResource : public BaseResource
     const uint8_t eid;
     std::unique_ptr<sdbusplus::bus::match_t> endpointAddedMatch;
     std::unique_ptr<sdbusplus::bus::match_t> endpointRemovedMatch;
+    std::unique_ptr<sdbusplus::bus::match_t> mctpOwnerChangedMatch;
 
     /**@brief Fetches the MCTP object path for the resource's EID
      *
@@ -130,7 +131,7 @@ class MCTPDiscoveryResource : public BaseResource
      */
     virtual void updateHealth() = 0;
 
-    /**@brief Monitor MCTP endpoint for add/remove events
+    /**@brief Monitor MCTP endpoint and service owner changes
      */
     void monitorMCTPEndpoint();
 };
