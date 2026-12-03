@@ -210,6 +210,22 @@ TEST_F(BaseResourceTest, SetRecoveryModeInterfaceThrowsOnError)
         sdbusplus::xyz::openbmc_project::Common::Error::InternalFailure);
 }
 
+TEST_F(BaseResourceTest, SetRecoveryModeInterfacePassesOnlyResourceNotFound)
+{
+    using sdbusplus::xyz::openbmc_project::Common::Error::InternalFailure;
+    using sdbusplus::xyz::openbmc_project::Common::Error::ResourceNotFound;
+    using sdbusplus::xyz::openbmc_project::Common::Error::TooManyResources;
+
+    SetRecoveryModeInterface notFound(bus, testPath,
+                                      []() { throw ResourceNotFound(); });
+    EXPECT_THROW(notFound.setRecoveryMode(), ResourceNotFound);
+
+    // Any other D-Bus error is reported as InternalFailure, as before.
+    SetRecoveryModeInterface other(bus, testPath,
+                                   []() { throw TooManyResources(); });
+    EXPECT_THROW(other.setRecoveryMode(), InternalFailure);
+}
+
 // ========================== BootStatus ==========================
 
 TEST_F(BaseResourceTest, BootStatusConstruction)

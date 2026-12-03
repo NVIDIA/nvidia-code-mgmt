@@ -652,6 +652,22 @@ TEST_F(EmRecoveryConfigTest, OcpOptionalPartsFollowTheRecoveryFlags)
     EXPECT_FALSE(plain->contains("SMAEID"));
 }
 
+TEST_F(EmRecoveryConfigTest, OcpDisasterRecoveryGpioIsCopiedWhenPresent)
+{
+    const PropertyMap usb{{"Medium", std::string("usb")}};
+    device("GPU_0", "gpu", 40, usb,
+           {{"RecoveryType", std::string("OCP")},
+            {"DisasterRecoveryGpio", std::string("BRD0_GPU0_RECOVERY-O")}});
+    device("GPU_1", "gpu", 41, usb, {{"RecoveryType", std::string("OCP")}});
+    auto* gpio = record("OCPRecovery", "FW_GPU_0");
+    ASSERT_NE(gpio, nullptr);
+    EXPECT_EQ(std::get<std::string>(gpio->at("DisasterRecoveryGPIO")),
+              "BRD0_GPU0_RECOVERY-O");
+    auto* none = record("OCPRecovery", "FW_GPU_1");
+    ASSERT_NE(none, nullptr);
+    EXPECT_FALSE(none->contains("DisasterRecoveryGPIO"));
+}
+
 TEST_F(EmRecoveryConfigTest, FlagsAreHonouredOnlyWhenTheyAreBooleans)
 {
     const PropertyMap bridge{{"Medium", std::string("bridge")},

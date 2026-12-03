@@ -21,6 +21,11 @@
 
 using ::testing::NiceMock;
 
+namespace test::fw_status_fake_base
+{
+extern int recoveryModeErrorCommits;
+} // namespace test::fw_status_fake_base
+
 namespace
 {
 
@@ -47,6 +52,7 @@ class FWStatusResourceTest : public ::testing::Test
         test::fw_status_fake_gpio::reset();
         test::fw_status_fake_i2c::reset();
         test::fw_status_fake_ocp::reset();
+        test::fw_status_fake_base::recoveryModeErrorCommits = 0;
     }
 
     NiceMock<sdbusplus::SdBusMock> sdbusMock;
@@ -1950,6 +1956,285 @@ TEST_F(FWStatusResourceTest,
         dispatchMatchCallback(resource.smaEndpointRemovedMatch, wrongRemove),
         0);
     EXPECT_EQ(resource.smaMctpObjectPath, smaPath);
+}
+
+namespace
+{
+constexpr auto chassisOff = "xyz.openbmc_project.State.Chassis.PowerState.Off";
+constexpr auto chassisOn = "xyz.openbmc_project.State.Chassis.PowerState.On";
+constexpr auto gpuRecoveryGpio = "BRD0_GPU0_RECOVERY-O";
+using sdbusplus::xyz::openbmc_project::Common::Error::InternalFailure;
+using sdbusplus::xyz::openbmc_project::Common::Error::ResourceNotFound;
+} // namespace
+
+TEST_F(FWStatusResourceTest, GPURecoveryGpioIsHeldUntilOcpRecoveryIsDone)
+{
+    test::fw_status_fake_gpio::lines[gpuRecoveryGpio] = {};
+    // mctpd kept the endpoint from before the power-off.
+    test::fw_status_fake_dbus::setProperty(
+        "/au/com/codeconstruct/mctp1/networks/1/endpoints/31",
+        mctpEndpointIntfName, "EID", static_cast<uint8_t>(31));
+    GpuResource gpu(bus, "/xyz/openbmc_project/software/gpu-dr",
+                    "/xyz/openbmc_project/state/chassis/gpu-dr",
+                    "/xyz/openbmc_project/inventory/system/chassis/gpu-dr", 70,
+                    0x69, 31, "", gpuRecoveryGpio);
+    gpu.setConnectedToChassis(true);
+    gpu.setChassisPowerState(chassisOff);
+    auto& line = test::fw_status_fake_gpio::lines[gpuRecoveryGpio];
+    // Driven low at startup, in case an earlier fw-status left it high.
+    EXPECT_EQ(line.requestCount, 1);
+    EXPECT_EQ(line.requestDefault, 0);
+    EXPECT_EQ(line.releaseCount, 1);
+    line = {};
+
+    EXPECT_NO_THROW(gpu.recoveryModeInterface->setRecoveryMode());
+    EXPECT_NO_THROW(gpu.recoveryModeInterface->setRecoveryMode());
+    EXPECT_EQ(line.requestCount, 1);
+    EXPECT_EQ(line.requestDefault, 1);
+    EXPECT_TRUE(gpu.disasterRecoveryGpioPollTimer->isRunning());
+    EXPECT_EQ(test::fw_status_fake_ocp::forceRecoveryCalls, 0);
+
+    static_cast<BaseResource&>(gpu).updateHealth();
+    EXPECT_EQ(gpu.state(),
+              OperationalStatusServer::StateType::UnavailableOffline);
+    gpu.setChassisPowerState(chassisOn);
+    gpu.setPowerOnSettling(true);
+    static_cast<BaseResource&>(gpu).updateHealth();
+    gpu.setPowerOnSettling(false);
+
+    // Neither the endpoint nor another status releases it.
+    test::fw_status_fake_ocp::pushStatusReply(
+        {.success = false, .output = {}, .error = "not accessible"});
+    for (auto status : {recovery_tool::DeviceStatus::RecoveryMode,
+                        recovery_tool::DeviceStatus::StatusPending,
+                        recovery_tool::DeviceStatus::RecoveryPending,
+                        recovery_tool::DeviceStatus::BootFailure})
+    {
+        test::fw_status_fake_ocp::pushStatusReply(
+            {.success = true,
+             .output = {0x00, static_cast<uint8_t>(status)},
+             .error = ""});
+    }
+    for (int i = 0; i < 5; ++i)
+    {
+        static_cast<BaseResource&>(gpu).updateHealth();
+    }
+    EXPECT_EQ(line.releaseCount, 0);
+    // One event for the whole stay in recovery, not one per refresh.
+    EXPECT_EQ(test::fw_status_fake_base::recoveryModeErrorCommits, 1);
+
+    test::fw_status_fake_ocp::pushStatusReply(
+        {.success = true,
+         .output = {0x00, static_cast<uint8_t>(
+                              recovery_tool::DeviceStatus::RecoveryImgRunning)},
+         .error = ""});
+    static_cast<BaseResource&>(gpu).updateHealth();
+    EXPECT_EQ(line.setValues, std::vector<int>{0});
+    EXPECT_EQ(line.releaseCount, 1);
+    EXPECT_FALSE(gpu.disasterRecoveryGpioPollTimer->isRunning());
+    // Released: the endpoint counts again in the same refresh.
+    EXPECT_EQ(gpu.health(), HealthServer::HealthType::OK);
+    EXPECT_EQ(gpu.state(), OperationalStatusServer::StateType::Enabled);
+}
+
+TEST_F(FWStatusResourceTest, GPURecoveryGpioIsReleasedIfTheChassisStaysOff)
+{
+    test::fw_status_fake_gpio::lines[gpuRecoveryGpio] = {};
+    GpuResource gpu(bus, "/xyz/openbmc_project/software/gpu-dr-hold",
+                    "/xyz/openbmc_project/state/chassis/gpu-dr-hold",
+                    "/xyz/openbmc_project/inventory/system/chassis/"
+                    "gpu-dr-hold",
+                    70, 0x69, 11, "", gpuRecoveryGpio);
+    gpu.setConnectedToChassis(true);
+    gpu.setChassisPowerState(chassisOff);
+    auto& line = test::fw_status_fake_gpio::lines[gpuRecoveryGpio];
+    line = {};
+    const auto past =
+        std::chrono::steady_clock::now() - std::chrono::seconds{1};
+
+    EXPECT_NO_THROW(gpu.recoveryModeInterface->setRecoveryMode());
+    EXPECT_GE(gpu.disasterRecoveryGpioDeadline,
+              std::chrono::steady_clock::now() + std::chrono::minutes{29});
+    gpu.pollDisasterRecoveryGpio();
+    EXPECT_EQ(line.releaseCount, 0);
+
+    // Still off at the deadline: released, and the poll stops.
+    gpu.disasterRecoveryGpioDeadline = past;
+    gpu.pollDisasterRecoveryGpio();
+    EXPECT_EQ(line.setValues, std::vector<int>{0});
+    EXPECT_EQ(line.releaseCount, 1);
+    EXPECT_FALSE(gpu.disasterRecoveryGpioLine);
+    EXPECT_FALSE(gpu.disasterRecoveryGpioPollTimer->isRunning());
+
+    // A new request asserts it again with a new deadline.
+    EXPECT_NO_THROW(gpu.recoveryModeInterface->setRecoveryMode());
+    EXPECT_EQ(line.requestCount, 2);
+    EXPECT_TRUE(gpu.disasterRecoveryGpioPollTimer->isRunning());
+
+    // While on, only OCP releases it, and every poll restarts the deadline.
+    const test::fw_status_fake_ocp::StatusReply inRecovery{
+        .success = true,
+        .output = {0x00, static_cast<uint8_t>(
+                             recovery_tool::DeviceStatus::RecoveryMode)},
+        .error = ""};
+    gpu.disasterRecoveryGpioDeadline = past;
+    gpu.setChassisPowerState(chassisOn);
+    test::fw_status_fake_ocp::pushStatusReply(inRecovery);
+    gpu.pollDisasterRecoveryGpio();
+    test::fw_status_fake_ocp::pushStatusReply(inRecovery);
+    gpu.pollDisasterRecoveryGpio();
+    EXPECT_EQ(line.releaseCount, 1);
+    EXPECT_TRUE(gpu.disasterRecoveryGpioLine);
+    EXPECT_GE(gpu.disasterRecoveryGpioDeadline,
+              std::chrono::steady_clock::now() + std::chrono::minutes{29});
+    EXPECT_EQ(test::fw_status_fake_base::recoveryModeErrorCommits, 1);
+
+    // Powered off again before the recovery push: still held, so the GPU
+    // boots into recovery again, until it has been off for 30 minutes.
+    gpu.setChassisPowerState(chassisOff);
+    gpu.pollDisasterRecoveryGpio();
+    EXPECT_EQ(line.releaseCount, 1);
+    gpu.setChassisPowerState(chassisOn);
+    test::fw_status_fake_ocp::pushStatusReply(inRecovery);
+    gpu.pollDisasterRecoveryGpio();
+    // A new stay in recovery after the power cycle: a new event.
+    EXPECT_EQ(test::fw_status_fake_base::recoveryModeErrorCommits, 2);
+    gpu.setChassisPowerState(chassisOff);
+    gpu.disasterRecoveryGpioDeadline = past;
+    gpu.pollDisasterRecoveryGpio();
+    EXPECT_EQ(line.releaseCount, 2);
+    EXPECT_FALSE(gpu.disasterRecoveryGpioLine);
+}
+
+TEST_F(FWStatusResourceTest, GPURecoveryGpioIsUnusedWhileTheChassisIsOn)
+{
+    test::fw_status_fake_gpio::lines[gpuRecoveryGpio] = {};
+    GpuResource gpu(bus, "/xyz/openbmc_project/software/gpu-dr-on",
+                    "/xyz/openbmc_project/state/chassis/gpu-dr-on",
+                    "/xyz/openbmc_project/inventory/system/chassis/gpu-dr-on",
+                    70, 0x69, 11, 10, "", gpuRecoveryGpio);
+    gpu.setConnectedToChassis(true);
+    gpu.setChassisPowerState(chassisOn);
+    test::fw_status_fake_gpio::lines[gpuRecoveryGpio] = {};
+
+    EXPECT_NO_THROW(gpu.recoveryModeInterface->setRecoveryMode());
+    EXPECT_EQ(test::fw_status_fake_ocp::forceRecoveryCalls, 1);
+
+    // OCP failing on a GPU with a recovery GPIO asks for a power-off.
+    test::fw_status_fake_ocp::forceRecoveryResult = {false, "no answer"};
+    EXPECT_THROW(gpu.recoveryModeInterface->setRecoveryMode(),
+                 ResourceNotFound);
+    EXPECT_EQ(test::fw_status_fake_ocp::forceRecoveryCalls, 2);
+    EXPECT_EQ(test::fw_status_fake_gpio::lines[gpuRecoveryGpio].requestCount,
+              0);
+    // So does a missing I2C adapter.
+    test::fw_status_fake_ocp::forceRecoveryThrowsOpenError = true;
+    EXPECT_THROW(gpu.recoveryModeInterface->setRecoveryMode(),
+                 ResourceNotFound);
+    test::fw_status_fake_ocp::forceRecoveryThrowsOpenError = false;
+
+    // Powering off is asked for only when the chassis is known to be on.
+    gpu.setChassisPowerState(
+        "xyz.openbmc_project.State.Chassis.PowerState.TransitioningToOff");
+    EXPECT_THROW(gpu.recoveryModeInterface->setRecoveryMode(), InternalFailure);
+    EXPECT_EQ(test::fw_status_fake_ocp::forceRecoveryCalls, 4);
+    EXPECT_EQ(test::fw_status_fake_gpio::lines[gpuRecoveryGpio].requestCount,
+              0);
+
+    // Without a GPIO an off chassis still goes to OCP, as before.
+    GpuResource plain(bus, "/xyz/openbmc_project/software/gpu-dr-plain",
+                      "/xyz/openbmc_project/state/chassis/gpu-dr-plain",
+                      "/xyz/openbmc_project/inventory/system/chassis/"
+                      "gpu-dr-plain",
+                      70, 0x6A, 12, "");
+    plain.setConnectedToChassis(true);
+    plain.setChassisPowerState(chassisOff);
+    test::fw_status_fake_ocp::forceRecoveryResult = {false, "gpu unpowered"};
+    EXPECT_THROW(plain.recoveryModeInterface->setRecoveryMode(),
+                 InternalFailure);
+    EXPECT_EQ(test::fw_status_fake_ocp::forceRecoveryCalls, 5);
+}
+
+TEST_F(FWStatusResourceTest, GPURecoveryGpioFailuresAreReportedAndRetried)
+{
+    GpuResource gpu(bus, "/xyz/openbmc_project/software/gpu-dr-fail",
+                    "/xyz/openbmc_project/state/chassis/gpu-dr-fail",
+                    "/xyz/openbmc_project/inventory/system/chassis/"
+                    "gpu-dr-fail",
+                    70, 0x69, 11, "", gpuRecoveryGpio);
+    gpu.setConnectedToChassis(true);
+    gpu.setChassisPowerState(chassisOff);
+
+    // The line is not on this platform.
+    EXPECT_THROW(gpu.recoveryModeInterface->setRecoveryMode(), InternalFailure);
+    auto& line = test::fw_status_fake_gpio::lines[gpuRecoveryGpio];
+    line.throwOnRequest = true;
+    EXPECT_THROW(gpu.recoveryModeInterface->setRecoveryMode(), InternalFailure);
+    EXPECT_FALSE(gpu.disasterRecoveryGpioLine);
+
+    line.throwOnRequest = false;
+    EXPECT_NO_THROW(gpu.recoveryModeInterface->setRecoveryMode());
+
+    // A failed release keeps the line held for the next update.
+    gpu.setChassisPowerState(chassisOn);
+    const test::fw_status_fake_ocp::StatusReply recovered{
+        .success = true,
+        .output = {0x00, static_cast<uint8_t>(
+                             recovery_tool::DeviceStatus::DeviceHealthy)},
+        .error = ""};
+    line.throwOnSet = true;
+    test::fw_status_fake_ocp::pushStatusReply(recovered);
+    EXPECT_ANY_THROW(static_cast<BaseResource&>(gpu).updateHealth());
+    EXPECT_TRUE(gpu.disasterRecoveryGpioLine);
+
+    line.throwOnSet = false;
+    test::fw_status_fake_ocp::pushStatusReply(recovered);
+    static_cast<BaseResource&>(gpu).updateHealth();
+    EXPECT_FALSE(gpu.disasterRecoveryGpioLine);
+    EXPECT_EQ(line.releaseCount, 1);
+    // No MCTP endpoint yet: reported from the OCP status.
+    EXPECT_EQ(gpu.state(), OperationalStatusServer::StateType::Degraded);
+}
+
+TEST_F(FWStatusResourceTest, GPURecoveryGpioPollAndStartupErrorsAreLogged)
+{
+    // A failed drive-low at startup is logged, not fatal.
+    auto& line = test::fw_status_fake_gpio::lines[gpuRecoveryGpio];
+    line = {};
+    line.throwOnRequest = true;
+    GpuResource gpu(bus, "/xyz/openbmc_project/software/gpu-dr-poll",
+                    "/xyz/openbmc_project/state/chassis/gpu-dr-poll",
+                    "/xyz/openbmc_project/inventory/system/chassis/"
+                    "gpu-dr-poll",
+                    70, 0x69, 11, "", gpuRecoveryGpio);
+    EXPECT_EQ(line.requestCount, 0);
+    line = {};
+    gpu.setConnectedToChassis(true);
+    gpu.setChassisPowerState(chassisOff);
+    EXPECT_NO_THROW(gpu.recoveryModeInterface->setRecoveryMode());
+
+    // A stale MCTP endpoint does not release the held line.
+    gpu.mctpObjectPath = "/au/com/codeconstruct/mctp1/networks/1/endpoints/11";
+    EXPECT_NO_THROW(static_cast<BaseResource&>(gpu).updateHealth());
+    EXPECT_TRUE(gpu.disasterRecoveryGpioLine);
+    gpu.mctpObjectPath.clear();
+
+    // A GPIO error on a poll tick is logged and the line stays held.
+    gpu.disasterRecoveryGpioDeadline =
+        std::chrono::steady_clock::now() - std::chrono::seconds(1);
+    line.throwOnSet = true;
+    EXPECT_NO_THROW(gpu.onDisasterRecoveryGpioPoll());
+    EXPECT_TRUE(gpu.disasterRecoveryGpioLine);
+
+    line.throwOnSet = false;
+    gpu.onDisasterRecoveryGpioPoll();
+    EXPECT_FALSE(gpu.disasterRecoveryGpioLine);
+    EXPECT_EQ(line.releaseCount, 1);
+
+    // Off the chassis bus, OCP failures are plain errors.
+    gpu.setConnectedToChassis(false);
+    test::fw_status_fake_ocp::forceRecoveryResult = {false, "no answer"};
+    EXPECT_THROW(gpu.recoveryModeInterface->setRecoveryMode(), InternalFailure);
 }
 
 TEST_F(FWStatusResourceTest, ResourceUpdateHealthCoversErrorStateEdges)

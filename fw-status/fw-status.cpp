@@ -760,6 +760,14 @@ void publishDBusRecoveryObject()
                 inforomObjPath = getSoftwareDBusObjectPath(inforomName);
             }
 
+            std::string disasterRecoveryGpioName;
+            if (hasProperty(interfaces, ocpObjInterface,
+                            "DisasterRecoveryGPIO"))
+            {
+                disasterRecoveryGpioName = getString(
+                    interfaces, ocpObjInterface, "DisasterRecoveryGPIO");
+            }
+
             if (hasProperty(interfaces, ocpObjInterface, "I2CBus"))
             {
                 i2cBus = getUint64(interfaces, ocpObjInterface, "I2CBus");
@@ -809,14 +817,14 @@ void publishDBusRecoveryObject()
                 resources.push_back(std::make_unique<GpuResource>(
                     getBus(), objPath, chassisObjPath,
                     forceRecoveryChassisObjPath, i2cBus, i2cAddress, eid,
-                    smaEID, inforomObjPath));
+                    smaEID, inforomObjPath, disasterRecoveryGpioName));
             }
             else
             {
                 resources.push_back(std::make_unique<GpuResource>(
                     getBus(), objPath, chassisObjPath,
                     forceRecoveryChassisObjPath, i2cBus, i2cAddress, eid,
-                    inforomObjPath));
+                    inforomObjPath, disasterRecoveryGpioName));
             }
 
             applyChassisConnectionAndRefresh(interfaces, ocpObjInterface,

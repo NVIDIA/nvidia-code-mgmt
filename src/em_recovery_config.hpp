@@ -326,6 +326,12 @@ inline std::optional<PropertyMap>
         {
             copy(r, "SMAEID", dev, transportIface, "BridgeEID");
         }
+        const std::string gpio =
+            str(prop(dev, deviceRecoveryIface, "DisasterRecoveryGpio"));
+        if (!gpio.empty())
+        {
+            r["DisasterRecoveryGPIO"] = gpio;
+        }
     }
     else if (method == "USBRCM")
     {

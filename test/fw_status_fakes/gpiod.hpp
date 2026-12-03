@@ -1,8 +1,10 @@
 #pragma once
 
+#include <cerrno>
 #include <map>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -91,7 +93,9 @@ class line
         auto& state = stateFor();
         if (state.throwOnRequest)
         {
-            throw std::runtime_error("fake gpio request failure");
+            // libgpiod reports failures as std::system_error.
+            throw std::system_error(EIO, std::generic_category(),
+                                    "fake gpio request failure");
         }
         state.requested = true;
         state.requestDefault = defaultValue;
@@ -103,7 +107,8 @@ class line
         auto& state = stateFor();
         if (state.throwOnRelease)
         {
-            throw std::runtime_error("fake gpio release failure");
+            throw std::system_error(EIO, std::generic_category(),
+                                    "fake gpio release failure");
         }
         state.released = true;
         ++state.releaseCount;
@@ -114,7 +119,8 @@ class line
         auto& state = stateFor();
         if (state.throwOnSet)
         {
-            throw std::runtime_error("fake gpio set failure");
+            throw std::system_error(EIO, std::generic_category(),
+                                    "fake gpio set failure");
         }
         state.setValues.push_back(value);
     }

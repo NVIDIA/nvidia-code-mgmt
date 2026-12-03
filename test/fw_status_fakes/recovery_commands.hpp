@@ -25,12 +25,16 @@ inline std::pair<bool, std::string> forceRecoveryResult{
     true,
     "success",
 };
+inline int forceRecoveryCalls = 0;
+inline bool forceRecoveryThrowsOpenError = false;
 inline std::vector<std::tuple<int, int, bool, bool>> constructors{};
 
 inline void reset()
 {
     statusReplies.clear();
     forceRecoveryResult = {true, "success"};
+    forceRecoveryCalls = 0;
+    forceRecoveryThrowsOpenError = false;
     constructors.clear();
 }
 
@@ -56,6 +60,12 @@ class OCPRecoveryCommands
 
     std::pair<bool, std::string> setForceRecoveryMode()
     {
+        ++test::fw_status_fake_ocp::forceRecoveryCalls;
+        if (test::fw_status_fake_ocp::forceRecoveryThrowsOpenError)
+        {
+            throw std::system_error(ENOENT, std::generic_category(),
+                                    "Failed to open I2C adapter");
+        }
         return test::fw_status_fake_ocp::forceRecoveryResult;
     }
 

@@ -1317,6 +1317,8 @@ TEST_F(FWStatusMainTest, RecoveryConfigDiscoveryAndPublishingCoverMainFlow)
     setProperty("/xyz/openbmc_project/inventory/gpu0", ocpObjInterface,
                 "InfoRomName", std::string("gpu0_inforom"));
     setProperty("/xyz/openbmc_project/inventory/gpu0", ocpObjInterface,
+                "DisasterRecoveryGPIO", std::string("GPU0_REC"));
+    setProperty("/xyz/openbmc_project/inventory/gpu0", ocpObjInterface,
                 "hasChassisPowerSource", true);
 
     setProperty("/xyz/openbmc_project/inventory/connectx0",
@@ -1547,6 +1549,17 @@ TEST_F(FWStatusMainTest, RecoveryConfigDiscoveryAndPublishingCoverMainFlow)
     EXPECT_EQ(gpioResource->apBootStatusQueryRetryInterval,
               std::chrono::milliseconds(2500));
     EXPECT_EQ(gpioResource->maxAPBootStatusQueryRetries, 3u);
+    GpuResource* gpuResource = nullptr;
+    for (const auto& resource : resources)
+    {
+        gpuResource = dynamic_cast<GpuResource*>(resource.get());
+        if (gpuResource != nullptr)
+        {
+            break;
+        }
+    }
+    ASSERT_NE(gpuResource, nullptr);
+    EXPECT_EQ(gpuResource->disasterRecoveryGpioName, "GPU0_REC");
 
     resources.clear();
     recoveryModeManagers.clear();

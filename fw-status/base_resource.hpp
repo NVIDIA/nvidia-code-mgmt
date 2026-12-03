@@ -105,13 +105,19 @@ class SetRecoveryModeInterface : public SetRecoveryModeInterfaceInherit
     /**@brief D-Bus method implementation for SetRecoveryMode
      *
      * Invokes the recovery callback provided at construction time.
-     * Throws InternalFailure on recovery errors.
+     * Throws InternalFailure on recovery errors; ResourceNotFound thrown by
+     * the callback passes through.
      */
     void setRecoveryMode() override
     {
         try
         {
             setForceRecovery();
+        }
+        catch (const sdbusplus::xyz::openbmc_project::Common::Error::
+                   ResourceNotFound&)
+        {
+            throw;
         }
         catch (const std::exception&)
         {
@@ -203,6 +209,14 @@ class BaseResource
         return resourceDbusObj->state();
     }
 
+    /** @brief Returns true if the resource already reports this state; false
+     *  before its D-Bus object exists
+     */
+    inline bool hasState(auto state) const
+    {
+        return resourceDbusObj && resourceDbusObj->state() == state;
+    }
+
     /** @brief Deletes the resource object on D-Bus
      *
      */
@@ -278,6 +292,15 @@ class BaseResource
         return chassisPowerState == chassisPowerOffState;
     }
 
+    /** @brief Returns true if this resource is tied to chassis power and the
+     *  chassis is currently On.
+     */
+    inline bool isChassisPoweredOn() const noexcept
+    {
+        return connectedToChassisPower &&
+               chassisPowerState == chassisPowerOnState;
+    }
+
     inline void setPowerOnSettling(bool settling) noexcept
     {
         powerOnSettling = settling;
@@ -305,4 +328,6 @@ class BaseResource
     std::string chassisPowerState;
     static constexpr const char* chassisPowerOffState =
         "xyz.openbmc_project.State.Chassis.PowerState.Off";
+    static constexpr const char* chassisPowerOnState =
+        "xyz.openbmc_project.State.Chassis.PowerState.On";
 };
