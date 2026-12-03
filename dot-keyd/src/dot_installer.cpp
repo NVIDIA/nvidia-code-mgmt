@@ -24,10 +24,16 @@
 
 #include <phosphor-logging/lg2.hpp>
 
+#include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <utility>
+#include <variant>
+#include <vector>
 
 // ---------------------------------------------------------------------------
 // DotInstaller::run  (template method skeleton)
@@ -106,17 +112,211 @@ asio::awaitable<void> DotInstaller::doL1Reset()
 // Factory
 // ---------------------------------------------------------------------------
 
-std::unique_ptr<DotInstaller>
+namespace
+{
+
+constexpr const char* kSatelliteIntf =
+    "xyz.openbmc_project.Configuration.SatelliteController";
+constexpr const char* kDotObjectRoot = "/xyz/openbmc_project/DOT";
+constexpr auto kTargetPoll = std::chrono::seconds(2);
+constexpr auto kTargetWait = std::chrono::seconds(300);
+// nsmd adds one DOT object per CPU as each one is discovered.
+constexpr auto kDotSettle = std::chrono::seconds(10);
+
+using SubTree = std::vector<
+    std::pair<std::string,
+              std::vector<std::pair<std::string, std::vector<std::string>>>>>;
+
+// The mapper answers ResourceNotFound when nothing implements the interface;
+// any failure other than cancellation means "not there yet".
+asio::awaitable<SubTree> getSubTree(sdbusplus::asio::connection& bus,
+                                    const std::string& root, const char* intf)
+{
+    try
+    {
+        co_return co_await asio::async_initiate<const asio::use_awaitable_t<>&,
+                                                void(boost::system::error_code,
+                                                     SubTree)>(
+            [&bus, root, intf](auto&& handler) {
+                auto sh = std::make_shared<std::decay_t<decltype(handler)>>(
+                    std::forward<decltype(handler)>(handler));
+                bus.async_method_call(
+                    [sh](boost::system::error_code ec, SubTree result) {
+                        (*sh)(ec, std::move(result));
+                    },
+                    "xyz.openbmc_project.ObjectMapper",
+                    "/xyz/openbmc_project/object_mapper",
+                    "xyz.openbmc_project.ObjectMapper", "GetSubTree", root, 0,
+                    std::vector<std::string>{intf});
+            },
+            asio::use_awaitable);
+    }
+    catch (const boost::system::system_error& ex)
+    {
+        if (ex.code() == asio::error::operation_aborted)
+        {
+            throw;
+        }
+        co_return SubTree{};
+    }
+}
+
+using SatelliteValue = std::variant<std::string, uint64_t>;
+
+asio::awaitable<SatelliteValue>
+    getSatelliteProperty(sdbusplus::asio::connection& bus,
+                         const std::string& service, const std::string& path,
+                         const char* property)
+{
+    co_return co_await asio::async_initiate<const asio::use_awaitable_t<>&,
+                                            void(boost::system::error_code,
+                                                 SatelliteValue)>(
+        [&bus, service, path, property](auto&& handler) {
+            auto sh = std::make_shared<std::decay_t<decltype(handler)>>(
+                std::forward<decltype(handler)>(handler));
+            bus.async_method_call(
+                [sh](boost::system::error_code ec, SatelliteValue value) {
+                    (*sh)(ec, std::move(value));
+                },
+                service, path, "org.freedesktop.DBus.Properties", "Get",
+                kSatelliteIntf, property);
+        },
+        asio::use_awaitable);
+}
+
+// Returns "host:port" from one SatelliteController record, or nothing while
+// it cannot be read.
+asio::awaitable<std::optional<std::string>>
+    readHmc(sdbusplus::asio::connection& bus, const std::string& service,
+            const std::string& path)
+{
+    try
+    {
+        auto hostValue =
+            co_await getSatelliteProperty(bus, service, path, "Hostname");
+        const auto* host = std::get_if<std::string>(&hostValue);
+        if (host == nullptr || host->empty())
+        {
+            co_return std::nullopt;
+        }
+        uint64_t port = 80;
+        auto portValue =
+            co_await getSatelliteProperty(bus, service, path, "Port");
+        if (const auto* p = std::get_if<uint64_t>(&portValue))
+        {
+            port = *p;
+        }
+        std::string addr =
+            host->find(':') != std::string::npos ? "[" + *host + "]" : *host;
+        lg2::info("DOT target: HMC {HOST}:{PORT} from {PATH}", "HOST", *host,
+                  "PORT", port, "PATH", path);
+        co_return addr + ":" + std::to_string(port);
+    }
+    catch (const boost::system::system_error& ex)
+    {
+        if (ex.code() == asio::error::operation_aborted)
+        {
+            throw;
+        }
+        lg2::warning("SatelliteController {PATH} not readable yet: {ERROR}",
+                     "PATH", path, "ERROR", ex.what());
+        co_return std::nullopt;
+    }
+}
+
+// Returns "host:port" of the HMC from the first readable SatelliteController
+// record (any path, any service), or nothing while none can be read.
+asio::awaitable<std::optional<std::string>>
+    findHmc(sdbusplus::asio::connection& bus)
+{
+    for (const auto& [path, services] :
+         co_await getSubTree(bus, "/", kSatelliteIntf))
+    {
+        for (const auto& service : services)
+        {
+            if (auto hmc = co_await readHmc(bus, service.first, path))
+            {
+                co_return hmc;
+            }
+        }
+    }
+    co_return std::nullopt;
+}
+
+// The nsmd DOT objects, sorted.
+asio::awaitable<std::vector<std::string>>
+    findDotObjects(sdbusplus::asio::connection& bus)
+{
+    std::vector<std::string> paths;
+    for (const auto& [path, services] :
+         co_await getSubTree(bus, kDotObjectRoot, kDotActionIntf))
+    {
+        if (std::ranges::any_of(services, [](const auto& svc) {
+                return svc.first == kNsmService;
+            }))
+        {
+            paths.push_back(path);
+        }
+    }
+    std::ranges::sort(paths);
+    co_return paths;
+}
+
+// HMC boards carry an Entity Manager SatelliteController record for the HMC;
+// boards without an HMC expose their CPU IRoTs through nsmd DOT objects.
+asio::awaitable<Config> resolveTarget(Config config,
+                                      sdbusplus::asio::connection& bus)
+{
+    using Clock = std::chrono::steady_clock;
+    const auto deadline = Clock::now() + kTargetWait;
+    std::vector<std::string> dotPaths;
+    auto dotSince = Clock::now();
+    asio::steady_timer timer(co_await asio::this_coro::executor);
+    while (Clock::now() < deadline)
+    {
+        if (auto hmc = co_await findHmc(bus))
+        {
+            config.hmc = HmcConfig{};
+            config.hmc->host = std::move(*hmc);
+            config.useDefaultDbus = false;
+            co_return config;
+        }
+
+        auto found = co_await findDotObjects(bus);
+        if (found != dotPaths)
+        {
+            dotPaths = std::move(found);
+            dotSince = Clock::now();
+        }
+        else if (!dotPaths.empty() && Clock::now() - dotSince >= kDotSettle)
+        {
+            for (const auto& path : dotPaths)
+            {
+                lg2::info("DOT target: {PATH}", "PATH", path);
+            }
+            config.useDefaultDbus = true;
+            config.dbusDotPaths = std::move(dotPaths);
+            config.hmc.reset();
+            co_return config;
+        }
+
+        timer.expires_after(kTargetPoll);
+        co_await timer.async_wait(asio::use_awaitable);
+    }
+    throw std::runtime_error(
+        "No HMC SatelliteController and no DOT objects found");
+}
+
+} // namespace
+
+asio::awaitable<std::unique_ptr<DotInstaller>>
     createInstaller(const Config& config,
                     std::shared_ptr<sdbusplus::asio::connection> bus)
 {
-    if (config.useDefaultDbus)
+    Config target = co_await resolveTarget(config, *bus);
+    if (target.useDefaultDbus)
     {
-        return std::make_unique<DbusInstaller>(config, bus);
+        co_return std::make_unique<DbusInstaller>(target, bus);
     }
-    if (config.hmc)
-    {
-        return std::make_unique<HmcInstaller>(config, bus);
-    }
-    return std::make_unique<BinaryInstaller>(config, bus);
+    co_return std::make_unique<HmcInstaller>(target, bus);
 }

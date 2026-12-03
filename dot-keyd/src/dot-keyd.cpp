@@ -178,107 +178,16 @@ json dotPayloadFromArgs(const DotInstallArgs& args)
 // Configuration
 // ---------------------------------------------------------------------------
 
-/** Returns the built-in default configuration. */
+/** Returns the built-in default configuration. The install target (HMC or
+ *  nsmd DOT objects) is found on D-Bus when an install starts. */
 static Config getDefaultConfig()
 {
     Config config;
     config.keyStorePath = kDefaultKeyStorePath;
-
-    HmcConfig hmc;
-    hmc.host = "172.31.13.251";
-    config.hmc = hmc;
-
     return config;
 }
 
-/** Parses a JSON configuration object into a Config struct. */
-static Config parseConfig(const json& data)
-{
-    Config config = getDefaultConfig();
-    if (data.contains("keyStorePath"))
-    {
-        config.keyStorePath = data.at("keyStorePath").get<std::string>();
-    }
-    else if (data.contains("cakStorePath"))
-    {
-        config.keyStorePath = data.at("cakStorePath").get<std::string>();
-    }
-
-    if (data.contains("hmc"))
-    {
-        HmcConfig hmc;
-        const auto& hmcData = data.at("hmc");
-        hmc.host = hmcData.at("host").get<std::string>();
-        if (hmcData.contains("username"))
-        {
-            hmc.username = hmcData.at("username").get<std::string>();
-        }
-        if (hmcData.contains("password"))
-        {
-            hmc.password = hmcData.at("password").get<std::string>();
-        }
-        hmc.verifyTls = hmcData.value("verifyTls", false);
-        if (hmcData.contains("installPaths"))
-        {
-            hmc.installPaths =
-                hmcData.at("installPaths").get<std::vector<std::string>>();
-        }
-        if (hmcData.contains("statusPaths"))
-        {
-            hmc.statusPaths =
-                hmcData.at("statusPaths").get<std::vector<std::string>>();
-        }
-        if (hmcData.contains("dotCakInitPath"))
-        {
-            hmc.dotCakInitPath =
-                hmcData.at("dotCakInitPath").get<std::string>();
-        }
-        config.hmc = hmc;
-    }
-
-    if (data.contains("hmclessExec"))
-    {
-        HmclessExecConfig exec;
-        const auto& execData = data.at("hmclessExec");
-        exec.path = execData.at("path").get<std::string>();
-        exec.args = execData.value("args", std::vector<std::string>{});
-        config.hmclessExec = exec;
-    }
-
-    const auto& timeouts = data.value("timeouts", json::object());
-    config.timeouts.installMs =
-        timeouts.value("installMs", kDefaultInstallTimeoutMs);
-    config.timeouts.dotCakInitMs =
-        timeouts.value("dotCakInitMs", kDefaultDotCakInitTimeoutMs);
-    if (config.timeouts.installMs <= 0)
-        throw std::runtime_error("installMs must be positive");
-    if (config.timeouts.dotCakInitMs <= 0)
-        throw std::runtime_error("dotCakInitMs must be positive");
-
-    config.maxCakBytes = data.value("maxCakBytes", kDefaultCakMaxBytes);
-    config.allowCakReadout = data.value("allowCakReadout", true);
-    if (data.contains("minimumSecurityVersion"))
-    {
-        config.minimumSecurityVersion =
-            data.at("minimumSecurityVersion").get<int>();
-    }
-    config.cakInstallRetries =
-        data.value("cakInstallRetries", kDefaultCakInstallRetries);
-    config.useDefaultDbus = data.value("useDefaultDbus", false);
-    if (config.useDefaultDbus)
-    {
-        config.hmc = std::nullopt;
-    }
-    if (data.contains("dbusDotPaths"))
-    {
-        config.dbusDotPaths =
-            data.at("dbusDotPaths").get<std::vector<std::string>>();
-    }
-
-    return config;
-}
-
-/** Applies CLI argument overrides on top of a parsed Config. */
+/** Applies CLI argument overrides on top of the default Config. */
 static Config applyCliOverrides(Config config, const Args& args)
 {
     if (args.keyStorePath)
@@ -295,26 +204,9 @@ static Config applyCliOverrides(Config config, const Args& args)
     return config;
 }
 
-/** Loads config from file (if present) and applies CLI overrides. */
 static Config resolveConfig(const Args& args)
 {
-    Config config = getDefaultConfig();
-
-    if (!args.configPath.empty() && fs::exists(args.configPath))
-    {
-        try
-        {
-            json data = json::parse(readFile(args.configPath));
-            config = parseConfig(data);
-        }
-        catch (const std::exception& ex)
-        {
-            throw std::runtime_error("Failed to parse config file: " +
-                                     std::string(ex.what()));
-        }
-    }
-
-    return applyCliOverrides(config, args);
+    return applyCliOverrides(getDefaultConfig(), args);
 }
 
 // ---------------------------------------------------------------------------
@@ -324,16 +216,7 @@ static Config resolveConfig(const Args& args)
 /** Runs a single CAK provisioning attempt and returns an exit code. */
 static int installFlow(const Args& args)
 {
-    Config config;
-    try
-    {
-        config = resolveConfig(args);
-    }
-    catch (const std::exception& ex)
-    {
-        std::cerr << "config error: " << ex.what() << "\n";
-        return ExitCode::kInvalidArgs;
-    }
+    Config config = resolveConfig(args);
 
     try
     {
@@ -366,12 +249,16 @@ static int installFlow(const Args& args)
 
     boost::asio::io_context io;
     auto bus = std::make_shared<sdbusplus::asio::connection>(io);
-    auto installer = createInstaller(config, bus);
 
     int result = ExitCode::kSuccess;
+    auto start = std::chrono::steady_clock::now();
     boost::asio::co_spawn(
         io,
-        [&]() -> boost::asio::awaitable<void> { co_await installer->run(); },
+        [&]() -> boost::asio::awaitable<void> {
+            auto installer = co_await createInstaller(config, bus);
+            start = std::chrono::steady_clock::now();
+            co_await installer->run();
+        },
         [&](std::exception_ptr ep) {
             if (ep)
             {
@@ -388,7 +275,6 @@ static int installFlow(const Args& args)
             io.stop();
         });
 
-    auto start = std::chrono::steady_clock::now();
     try
     {
         io.run();
@@ -420,7 +306,7 @@ static int installFlow(const Args& args)
 
 struct ServiceState
 {
-    DotInstaller& installer;
+    std::shared_ptr<sdbusplus::asio::connection> bus;
     const Config& config;
     boost::asio::io_context& io;
     bool& hostIsOff;
@@ -480,7 +366,8 @@ static boost::asio::awaitable<void> runCakInstall(ServiceState svc)
 {
     try
     {
-        co_await svc.installer.run();
+        auto installer = co_await createInstaller(svc.config, svc.bus);
+        co_await installer->run();
         svc.lastInstallStatus = "Installed";
         lg2::info("CAK installation completed successfully");
     }
@@ -576,16 +463,7 @@ static void triggerCakInstall(ServiceState svc)
  * BOOST_ASIO_DISABLE_THREADS builds. */
 static int runService(const Args& args)
 {
-    Config config;
-    try
-    {
-        config = resolveConfig(args);
-    }
-    catch (const std::exception& ex)
-    {
-        std::cerr << "config error: " << ex.what() << "\n";
-        return ExitCode::kInvalidArgs;
-    }
+    Config config = resolveConfig(args);
 
     boost::asio::io_context io;
     auto bus = std::make_shared<sdbusplus::asio::connection>(io);
@@ -594,15 +472,18 @@ static int runService(const Args& args)
     auto iface = server.add_interface("/xyz/openbmc_project/security/dot",
                                       "xyz.openbmc_project.Security.DOT");
 
-    auto installer = createInstaller(config, bus);
-
     std::string lastInstallStatus = "NotInstalled";
     bool installInProgress = false;
     bool hostIsOff = false;
     boost::asio::cancellation_signal cancelInstall;
-    ServiceState svc{
-        *installer,        config, io,           hostIsOff, installInProgress,
-        lastInstallStatus, iface,  cancelInstall};
+    ServiceState svc{bus,
+                     config,
+                     io,
+                     hostIsOff,
+                     installInProgress,
+                     lastInstallStatus,
+                     iface,
+                     cancelInstall};
 
     iface->register_property_r<bool>(
         "Stored", sdbusplus::vtable::property_::emits_change,
@@ -807,7 +688,6 @@ static Args parseArgs(int argc, char** argv)
     Args args;
     const char* const shortOpts = "";
     const option longOpts[] = {
-        {"config", required_argument, nullptr, 0},
         {"install", no_argument, nullptr, 0},
         {"delete", no_argument, nullptr, 0},
         {"cak", required_argument, nullptr, 0},
@@ -829,11 +709,7 @@ static Args parseArgs(int argc, char** argv)
             continue;
         }
         std::string name = longOpts[longIndex].name;
-        if (name == "config")
-        {
-            args.configPath = optarg;
-        }
-        else if (name == "install")
+        if (name == "install")
         {
             args.install = true;
         }

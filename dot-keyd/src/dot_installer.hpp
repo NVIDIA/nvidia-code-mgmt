@@ -178,7 +178,8 @@ class DotInstaller
     }
 };
 
-// Factory — selects the right subclass based on config.
-std::unique_ptr<DotInstaller>
+// Factory: the HMC or the nsmd D-Bus installer, whichever the platform
+// publishes on D-Bus.
+asio::awaitable<std::unique_ptr<DotInstaller>>
     createInstaller(const Config& config,
                     std::shared_ptr<sdbusplus::asio::connection> bus);

@@ -127,7 +127,6 @@ struct RunResult
 
 struct Args
 {
-    std::string configPath;
     bool install{false};
     bool deleteCak{false};
     std::optional<std::string> cakPath;
