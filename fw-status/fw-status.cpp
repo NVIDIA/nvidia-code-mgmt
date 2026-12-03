@@ -26,6 +26,7 @@
 #include "gpio_resource.hpp"
 #include "gpu_resource.hpp"
 #include "mctp_endpoint_discovery.hpp"
+#include "mctp_endpoint_status_resource.hpp"
 #include "mctp_vdm_helper.hpp"
 #include "mcu_recovery_manager.hpp"
 #include "mcu_recovery_mode_manager.hpp"
@@ -66,6 +67,8 @@ constexpr auto mcuObjInterface =
     "xyz.openbmc_project.Configuration.MCURecovery";
 constexpr auto connectxObjInterface =
     "xyz.openbmc_project.Configuration.ConnectXRecovery";
+constexpr auto mctpEndpointStatusInterface =
+    "xyz.openbmc_project.Configuration.MCTPEndpointStatus";
 constexpr auto nvswitchObjInterface =
     "xyz.openbmc_project.Configuration.NVSwitchRecovery";
 constexpr auto nvlinkMgmtNicObjInterface =
@@ -830,6 +833,23 @@ void publishDBusRecoveryObject()
             applyChassisConnectionAndRefresh(interfaces, ocpObjInterface,
                                              *resources.back(),
                                              initialChassisPowerState);
+        }
+        else if (interfaces.contains(mctpEndpointStatusInterface))
+        {
+            const auto eid =
+                getUint8(interfaces, mctpEndpointStatusInterface, "EID");
+            if (!eid)
+            {
+                lg2::error("Invalid EID in MCTP endpoint status config: {PATH}",
+                           "PATH", emObjectPath);
+                continue;
+            }
+
+            resources.push_back(std::make_unique<MCTPEndpointStatusResource>(
+                getBus(), objPath, *eid));
+            applyChassisConnectionAndRefresh(
+                interfaces, mctpEndpointStatusInterface, *resources.back(),
+                initialChassisPowerState);
         }
         else if (interfaces.contains(connectxObjInterface))
         {
