@@ -152,7 +152,10 @@ static std::vector<DeviceRecoveryTarget> collectRecoveryTargets(
             std::filesystem::path(objPathStr).filename().string();
         uint32_t busAddr = 0;
 
-        if (hasUSBPortProperty(objPathStr, ocpObjInterface))
+        // An SMA's USB device can expose several I2C adapters, so an explicit
+        // I2CBus wins over the first adapter found under USBPort.
+        if (!interfaces.at(ocpObjInterface).contains("I2CBus") &&
+            hasUSBPortProperty(objPathStr, ocpObjInterface))
         {
             const auto usbPort = getUSBPort(objPathStr, ocpObjInterface);
             const auto i2cBus =
