@@ -1598,6 +1598,20 @@ TEST_F(FWStatusMainTest, RecoveryConfigDiscoveryAndPublishingCoverMainFlow)
     ASSERT_NE(gpuResource, nullptr);
     EXPECT_EQ(gpuResource->disasterRecoveryGpioName, "GPU0_REC");
 
+    const auto cpuManager =
+        std::ranges::find_if(recoveryModeManagers, [](const auto& manager) {
+            return dynamic_cast<nvidia::recovery::USBRCMRecoveryManager*>(
+                       manager.get()) != nullptr;
+        });
+    ASSERT_NE(cpuManager, recoveryModeManagers.end());
+    namespace usbStatus = test::fw_status_fake_usb_recovery;
+    usbStatus::pushReply(true, usbStatus::fallbackPayload);
+    test::fw_status_fake_mcu::updatedDevices.clear();
+
+    EXPECT_NO_THROW((*cpuManager)->setRecoveryMode());
+    EXPECT_TRUE(usbStatus::replies.empty());
+    EXPECT_TRUE(test::fw_status_fake_mcu::updatedDevices.empty());
+
     resources.clear();
     recoveryModeManagers.clear();
     test::fw_status_fake_dbus::reset();
