@@ -18,6 +18,18 @@ subdir('services')
 
 cpp = meson.get_compiler('cpp')
 
+# clang with warning_level=3 and werror flags code that builds clean with gcc
+if cpp.get_id() == 'clang'
+    add_project_arguments(
+        '-Wno-defaulted-function-deleted',
+        '-Wno-unused-private-field',
+        '-Wno-unused-const-variable',
+        '-Wno-unused-variable',
+        '-Wno-pessimizing-move',
+        language: ['cpp'],
+    )
+endif
+
 if cpp.has_header('CLI/CLI.hpp')
     CLI11_dep = declare_dependency()
 else
