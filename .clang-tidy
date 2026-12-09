@@ -6,6 +6,8 @@ Checks: '-*,
 
 CheckOptions: []
 
-HeaderFilterRegex: (?!^subprojects).*
+ExcludeHeaderFilterRegex: (^|/)(subprojects|gtest|boost)/
+
+HeaderFilterRegex: .*
 
 WarningsAsErrors: '*'
