@@ -6,7 +6,7 @@
 #include <stdexcept>
 #include <string>
 
-class MessageRegistry;
+#include "message_registry.hpp"
 
 namespace mcu_recovery_manager
 {
