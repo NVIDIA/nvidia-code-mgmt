@@ -745,7 +745,9 @@ test(
         'test_connectx_resource',
         'test_connectx_resource.cpp',
         implicit_include_directories: false,
-        cpp_args: meson.get_compiler('cpp').get_id() == 'gcc' ? ['-Wno-subobject-linkage'] : [],
+        cpp_args: meson.get_compiler('cpp').get_id() == 'gcc' ? [
+            '-Wno-subobject-linkage',
+        ] : [],
         link_args: [
             '-Wl,--wrap=open',
             '-Wl,--wrap=open64',
