@@ -22,6 +22,26 @@ test_dep = declare_dependency(
     link_with: test_lib,
 )
 
+
+test(
+    'test_mcu_recovery_mode_manager',
+    executable(
+        'test_mcu_recovery_mode_manager',
+        'test_mcu_recovery_mode_manager.cpp',
+        '../fw-status/force_recovery/mcu_recovery_mode_manager.cpp',
+        implicit_include_directories: false,
+        dependencies: [
+            test_dep,
+            sdbusplus,
+            phosphor_dbus_interfaces,
+            phosphor_logging,
+            fmt,
+        ],
+        include_directories: include_directories('fw_status_fakes'),
+    ),
+    workdir: meson.current_source_dir(),
+)
+
 tests = []
 if get_option('DEBUG_TOKEN_SUPPORT').enabled()
     tests += 'test_debug_token_utility'
@@ -145,6 +165,36 @@ test(
         '../recovery_tool/mcu_recovery_tool/mcu_recovery_manager.cpp',
         '../recovery_tool/mcu_recovery_tool/utils.cpp',
         '../src/dbusutils.cpp',
+        implicit_include_directories: false,
+        dependencies: [
+            test_dep,
+            cpp.find_library('usb-1.0', required: true),
+            libgpiocxx,
+            nlohmann_json,
+            sdbusplus,
+            phosphor_dbus_interfaces,
+            phosphor_logging,
+            fmt,
+        ],
+        include_directories: include_directories(
+            '../recovery_tool/common',
+            '../recovery_tool/mcu_recovery_tool',
+            '../src',
+        ),
+    ),
+    workdir: meson.current_source_dir(),
+)
+
+test(
+    'test_mcu_recovery_configuration',
+    executable(
+        'test_mcu_recovery_configuration',
+        'test_mcu_recovery_configuration.cpp',
+        '../recovery_tool/common/message_registry.cpp',
+        '../recovery_tool/mcu_recovery_tool/mcu_recovery_manager.cpp',
+        '../recovery_tool/mcu_recovery_tool/utils.cpp',
+        '../src/dbusutils.cpp',
+        link_args: ['-Wl,--wrap=libusb_init', '-Wl,--wrap=libusb_exit'],
         implicit_include_directories: false,
         dependencies: [
             test_dep,

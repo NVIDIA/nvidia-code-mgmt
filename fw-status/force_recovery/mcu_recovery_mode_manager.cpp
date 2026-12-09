@@ -44,7 +44,11 @@ void MCURecoveryModeManager::performForceRecovery()
         }
 
         // Enter recovery mode for this specific MCU
-        mcuRecoveryManager->enterRecoveryMode(deviceId);
+        if (!mcuRecoveryManager->enterRecoveryMode(deviceId))
+        {
+            throw sdbusplus::xyz::openbmc_project::Common::Error::
+                InternalFailure();
+        }
 
         // Release GPIO lines after operation
         mcuRecoveryManager->releaseGpioLines();
