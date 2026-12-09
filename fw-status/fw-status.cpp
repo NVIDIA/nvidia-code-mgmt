@@ -32,6 +32,7 @@
 #include "mcu_resource.hpp"
 #include "nvlinkmgmt_nic_resource.hpp"
 #include "nvswitch_resource.hpp"
+#include "recovery_resource_refresh.hpp"
 #include "udev_monitor.hpp"
 #include "usb_i2c_mapper.hpp"
 #include "usb_rcm_resource.hpp"
@@ -597,6 +598,18 @@ void refreshAllResourceHealth()
                        "PATH", resource->getObjectPath(), "ERR", e.what());
         }
     }
+}
+
+/**
+ * @brief Refresh CPU firmware health before completing CPU force recovery.
+ *
+ * Unrelated MCU probes can retry for several seconds each. Keep them out of
+ * the synchronous SetRecoveryMode reply, while still publishing both CPU
+ * firmware objects through USBRcmResource's companion resource.
+ */
+static void refreshUSBRCMResourceHealth()
+{
+    refreshRecoveryResourceHealth<USBRcmResource>(resources);
 }
 
 /**
@@ -1582,7 +1595,7 @@ void publishDBusRecoveryObject()
                             getBus(), chassisName, chassisObjPath,
                             std::move(cfg)));
                     recoveryModeManagers.back()->setRecoveryCompleteCallback(
-                        refreshAllResourceHealth);
+                        refreshUSBRCMResourceHealth);
                 }
                 catch (const std::exception& e)
                 {
