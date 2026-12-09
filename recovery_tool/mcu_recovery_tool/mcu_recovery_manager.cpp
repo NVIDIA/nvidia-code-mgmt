@@ -69,24 +69,42 @@ bool MCURecoveryManager::initialize(
     const std::map<std::string, MCUInfo>& mcuMap,
     std::unique_ptr<MessageRegistry> messageRegistry, bool initGpio)
 {
-    this->mcuMap = mcuMap;
     if (messageRegistry)
     {
         this->messageRegistry = std::move(messageRegistry);
     }
 
-    const bool hasUsb = std::any_of(
-        this->mcuMap.begin(), this->mcuMap.end(), [](const auto& item) {
-            return item.second.interfaceType == MCUInfo::InterfaceType::USB;
-        });
-    if (hasUsb && libusb_init(&context) < 0)
+    if (!updateConfiguration(mcuMap))
     {
-        lg2::error("Failed to initialize libusb");
         return false;
     }
     if (initGpio && !initGpioLines())
     {
         lg2::error("Failed to initialize GPIO lines");
+        return false;
+    }
+    return true;
+}
+
+bool MCURecoveryManager::updateConfiguration(
+    const std::map<std::string, MCUInfo>& devices)
+{
+    for (const auto& [deviceId, info] : devices)
+    {
+        mcuMap.insert_or_assign(deviceId, info);
+    }
+    const bool hasUsb =
+        std::any_of(devices.begin(), devices.end(), [](const auto& item) {
+            return item.second.interfaceType == MCUInfo::InterfaceType::USB;
+        });
+    return !hasUsb || ensureUsbContext();
+}
+
+bool MCURecoveryManager::ensureUsbContext()
+{
+    if (context == nullptr && libusb_init(&context) < 0)
+    {
+        lg2::error("Failed to initialize libusb");
         return false;
     }
     return true;
@@ -227,24 +245,33 @@ void MCURecoveryManager::releaseGpioLines()
     }
 }
 
-void MCURecoveryManager::enterRecoveryMode(const std::string& deviceId)
+bool MCURecoveryManager::enterRecoveryMode(const std::string& deviceId)
 {
-    lg2::info("{DEV} entering recovery mode...", "DEV",
-              mcuMap[deviceId].device);
-    if (!mcuDevices[deviceId].recoveryPin || !mcuDevices[deviceId].resetPin)
+    const auto config = mcuMap.find(deviceId);
+    if (config == mcuMap.end())
+    {
+        lg2::error("No MCU recovery configuration for {ID}", "ID", deviceId);
+        return false;
+    }
+    const auto& info = config->second;
+    const auto device = mcuDevices.find(deviceId);
+    if (device == mcuDevices.end() || !device->second.recoveryPin ||
+        !device->second.resetPin)
     {
         lg2::error("Skipping {DEV}: GPIO lines not initialized", "DEV",
-                   mcuMap[deviceId].device);
-        return;
+                   info.device);
+        return false;
     }
-    const auto& info = mcuMap.at(deviceId);
-    mcuDevices[deviceId].recoveryPin.set_value(
-        gpioActive(info.recoveryActiveLow));
+
+    lg2::info("{DEV} entering recovery mode...", "DEV", info.device);
+    auto& pins = device->second;
+    pins.recoveryPin.set_value(gpioActive(info.recoveryActiveLow));
     usleep(mcuResetActiveUs);
-    mcuDevices[deviceId].resetPin.set_value(gpioActive(info.resetActiveLow));
+    pins.resetPin.set_value(gpioActive(info.resetActiveLow));
     usleep(mcuResetActiveUs);
-    mcuDevices[deviceId].resetPin.set_value(gpioInactive(info.resetActiveLow));
+    pins.resetPin.set_value(gpioInactive(info.resetActiveLow));
     sleep(mcuResetDelaySec);
+    return true;
 }
 
 void MCURecoveryManager::enterRecoveryModeAll()
@@ -486,13 +513,7 @@ bool MCURecoveryManager::resetUsbContext()
         context = nullptr;
     }
 
-    if (libusb_init(&context) < 0)
-    {
-        lg2::error("Failed to reinitialize libusb after USB rescan");
-        return false;
-    }
-
-    return true;
+    return ensureUsbContext();
 }
 
 bool MCURecoveryManager::isInRecoveryMode(const std::string& deviceId)
@@ -683,12 +704,26 @@ bool MCURecoveryManager::updateUsbDevInfo(const std::string& deviceId)
 
 bool MCURecoveryManager::updateDevInfo(const std::string& deviceId)
 {
-    const auto& info = mcuMap[deviceId];
+    const auto it = mcuMap.find(deviceId);
+    if (it == mcuMap.end())
+    {
+        lg2::error("No MCU recovery configuration for {ID}", "ID", deviceId);
+        return false;
+    }
+    const auto& info = it->second;
+    if (info.interfaceType != MCUInfo::InterfaceType::I2C &&
+        (info.interfaceType != MCUInfo::InterfaceType::USB ||
+         info.usbPort.empty()))
+    {
+        lg2::error("Invalid transport in MCU recovery configuration for {ID}",
+                   "ID", deviceId);
+        return false;
+    }
     if (info.interfaceType == MCUInfo::InterfaceType::I2C)
     {
         return updateI2cDevInfo(deviceId);
     }
-    return updateUsbDevInfo(deviceId);
+    return ensureUsbContext() && updateUsbDevInfo(deviceId);
 }
 
 void MCURecoveryManager::updateAllDeviceInfo()
@@ -1079,7 +1114,9 @@ void MCURecoveryManager::performRecoveryFlow(const std::string& binaryFilePath,
                 lg2::info(
                     "{DEV} is healthy, but forceUpdate is set, performing recovery",
                     "DEV", mcuMap[deviceId].device);
-                enterRecoveryMode(deviceId);
+                // Probe even if GPIO entry was skipped. The MCU may
+                // already be in recovery.
+                (void)enterRecoveryMode(deviceId);
                 if (!updateDevInfo(deviceId))
                 {
                     continue;
@@ -1105,7 +1142,8 @@ void MCURecoveryManager::performRecoveryFlow(const std::string& binaryFilePath,
             // Put the MCU into force recovery mode to avoid the NXP known
             // issue (TRNG issue) where MCU cannot receive the SB3 file even
             // though the MCU is in ISP mode
-            enterRecoveryMode(deviceId);
+            // An MCU already in recovery can still answer the probe.
+            (void)enterRecoveryMode(deviceId);
             if (!updateDevInfo(deviceId))
             {
                 continue;

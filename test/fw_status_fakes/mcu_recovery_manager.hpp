@@ -1,12 +1,14 @@
 #pragma once
 
+#include "message_registry.hpp"
+
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
-
-class MessageRegistry;
+#include <vector>
 
 namespace mcu_recovery_manager
 {
@@ -62,6 +64,7 @@ inline bool releaseCalled = false;
 inline std::vector<std::string> updatedDevices{};
 inline std::vector<std::string> enteredDevices{};
 inline bool throwOnEnter = false;
+inline bool enterResult = true;
 inline std::string initializedCount{};
 
 inline void reset()
@@ -73,6 +76,7 @@ inline void reset()
     updatedDevices.clear();
     enteredDevices.clear();
     throwOnEnter = false;
+    enterResult = true;
     initializedCount.clear();
 }
 
@@ -89,6 +93,11 @@ class MCURecoveryManager
     {
         test::fw_status_fake_mcu::initializedCount =
             std::to_string(mcuMap.size());
+        return true;
+    }
+
+    bool updateConfiguration(const std::map<std::string, MCUInfo>&)
+    {
         return true;
     }
 
@@ -118,13 +127,14 @@ class MCURecoveryManager
         return test::fw_status_fake_mcu::initResult;
     }
 
-    void enterRecoveryMode(const std::string& deviceId)
+    bool enterRecoveryMode(const std::string& deviceId)
     {
         test::fw_status_fake_mcu::enteredDevices.push_back(deviceId);
         if (test::fw_status_fake_mcu::throwOnEnter)
         {
             throw std::runtime_error("fake enter recovery failure");
         }
+        return test::fw_status_fake_mcu::enterResult;
     }
 
     void releaseGpioLines()

@@ -695,7 +695,15 @@ void publishDBusRecoveryObject()
         mcuRecoveryManager =
             std::make_shared<mcu_recovery_manager::MCURecoveryManager>();
         auto messageRegistry = std::make_unique<MessageRegistry>(getBus());
-        mcuRecoveryManager->initialize(mcuMap, std::move(messageRegistry));
+        if (!mcuRecoveryManager->initialize(mcuMap, std::move(messageRegistry)))
+        {
+            lg2::error("Failed to initialize MCU recovery manager");
+        }
+    }
+    else if (mcuRecoveryManager &&
+             !mcuRecoveryManager->updateConfiguration(mcuMap))
+    {
+        lg2::error("Failed to update MCU recovery configuration");
     }
 
     // Recovery-mode managers (SetRecoveryMode interface) are not tracked in
