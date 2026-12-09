@@ -1,12 +1,12 @@
 #pragma once
 
+#include "message_registry.hpp"
+
 #include <map>
 #include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
-
-#include "message_registry.hpp"
 
 namespace mcu_recovery_manager
 {
