@@ -64,6 +64,26 @@ probe_test_dep = declare_dependency(
     link_with: test_lib,
 )
 
+
+test(
+    'test_mcu_recovery_mode_manager',
+    executable(
+        'test_mcu_recovery_mode_manager',
+        'test_mcu_recovery_mode_manager.cpp',
+        '../fw-status/force_recovery/mcu_recovery_mode_manager.cpp',
+        implicit_include_directories: false,
+        dependencies: [
+            test_dep,
+            sdbusplus,
+            phosphor_dbus_interfaces,
+            phosphor_logging,
+            fmt,
+        ],
+        include_directories: include_directories('fw_status_fakes'),
+    ),
+    workdir: meson.current_source_dir(),
+)
+
 tests = []
 if get_option('DEBUG_TOKEN_SUPPORT').enabled()
     tests += 'test_debug_token_utility'

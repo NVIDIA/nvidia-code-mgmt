@@ -1277,6 +1277,43 @@ TEST_F(FWStatusMainTest,
     }
 }
 
+TEST_F(FWStatusMainTest, PublishesLateMCUConfigToExistingManager)
+{
+    using test::fw_status_fake_dbus::setProperty;
+    namespace fakeMcu = test::fw_status_fake_mcu;
+    auto publishConfig = [](const std::string& id, const std::string& usbPort) {
+        const auto path = "/xyz/openbmc_project/inventory/" + id;
+        setProperty(path, mcuObjInterface, "Name", id);
+        setProperty(path, mcuObjInterface, "ResetGpioName", id + "_RST");
+        setProperty(path, mcuObjInterface, "RecoveryGpioName", id + "_REC");
+        setProperty(path, mcuObjInterface, "USBPort", usbPort);
+        setProperty(path, mcuObjInterface, "ProductId",
+                    static_cast<uint64_t>(0x4321));
+    };
+
+    publishConfig("hpm", "1-5");
+    fakeMcu::configInitResult = false;
+    publishDBusRecoveryObject();
+    const auto initialManager = mcuRecoveryManager;
+    ASSERT_NE(initialManager, nullptr);
+    EXPECT_EQ(fakeMcu::initializedCount, "1");
+    EXPECT_TRUE(fakeMcu::updatedConfig.empty());
+
+    publishConfig("storage", "1-6");
+    fakeMcu::updateResult = false;
+    EXPECT_NO_THROW(publishDBusRecoveryObject());
+    ASSERT_TRUE(fakeMcu::updatedConfig.contains("storage"));
+    EXPECT_EQ(fakeMcu::updatedConfig.at("storage").usbPort, "1-6");
+
+    fakeMcu::updatedConfig.clear();
+    fakeMcu::updateResult = true;
+    publishDBusRecoveryObject();
+    EXPECT_EQ(mcuRecoveryManager, initialManager);
+    EXPECT_EQ(fakeMcu::initializedCount, "1");
+    EXPECT_TRUE(fakeMcu::updatedConfig.contains("hpm"));
+    EXPECT_TRUE(fakeMcu::updatedConfig.contains("storage"));
+}
+
 TEST_F(FWStatusMainTest, RecoveryConfigDiscoveryAndPublishingCoverMainFlow)
 {
     using test::fw_status_fake_dbus::setProperty;

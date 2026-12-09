@@ -141,6 +141,13 @@ class MCURecoveryManager
                     std::unique_ptr<MessageRegistry> messageRegistry = nullptr,
                     bool initGpio = false);
 
+    /** @brief Merge newly discovered devices without resetting cached state.
+     *
+     * Entity Manager may publish devices incrementally. Initialize USB once
+     * when the first USB device is discovered, including after I2C-only init.
+     */
+    bool updateConfiguration(const std::map<std::string, MCUInfo>& devices);
+
     /**
      * @brief Performs a recovery flow on a specific MCU device.
      *
@@ -246,8 +253,9 @@ class MCURecoveryManager
      * @brief Enters the recovery mode for a specific MCU device.
      *
      * @param deviceId The MCU device identifier from configuration.
+     * @return False if the device has no configuration or GPIO lines.
      */
-    void enterRecoveryMode(const std::string& deviceId);
+    [[nodiscard]] bool enterRecoveryMode(const std::string& deviceId);
 
     /**
      * @brief Enters the recovery mode for all MCU devices at once.
@@ -280,6 +288,7 @@ class MCURecoveryManager
 
   private:
     libusb_context* context;
+    bool ensureUsbContext();
     std::map<std::string, MCUInfo> mcuMap;
     std::map<std::string, MCUDevice> mcuDevices;
     std::unique_ptr<MessageRegistry> messageRegistry;

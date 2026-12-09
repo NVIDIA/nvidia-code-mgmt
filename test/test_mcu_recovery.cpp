@@ -884,6 +884,122 @@ TEST_F(MCURecoveryTest,
                  std::runtime_error);
 }
 
+TEST_F(MCURecoveryTest, MergesLateDiscoveryAndPreservesCachedState)
+{
+    using mcu_recovery_manager::MCUInfo;
+    using mcu_recovery_manager::MCURecoveryManager;
+
+    MCURecoveryManager manager;
+    MCUInfo first;
+    first.device = "HPM";
+    first.interfaceType = MCUInfo::InterfaceType::I2C;
+    ASSERT_TRUE(manager.initialize({{"HPM", first}}));
+    manager.mcuDevices["HPM"].i2cHealthy = true;
+
+    MCUInfo late = first;
+    late.device = "GPU0";
+    ASSERT_TRUE(manager.updateConfiguration({{"GPU0", late}}));
+    ASSERT_EQ(manager.mcuMap.size(), 2);
+    EXPECT_EQ(manager.mcuMap.at("GPU0").device, "GPU0");
+    EXPECT_TRUE(manager.isHealthy("HPM"));
+
+    late.i2cBus = 9;
+    ASSERT_TRUE(manager.updateConfiguration({{"GPU0", late}}));
+    EXPECT_EQ(manager.mcuMap.at("GPU0").i2cBus, 9);
+    EXPECT_EQ(manager.mcuMap.size(), 2);
+}
+
+TEST_F(MCURecoveryTest, RetriesFailedLateUSBInitialization)
+{
+    using mcu_recovery_manager::MCUInfo;
+    using mcu_recovery_manager::MCURecoveryManager;
+
+    MCURecoveryManager manager;
+    MCUInfo first;
+    first.interfaceType = MCUInfo::InterfaceType::I2C;
+    ASSERT_TRUE(manager.initialize({{"HPM", first}}));
+    EXPECT_EQ(manager.context, nullptr);
+
+    MCUInfo usb;
+    usb.interfaceType = MCUInfo::InterfaceType::USB;
+    usb.usbPort = "1-1.2.1.3.1";
+    libusbInitResult = LIBUSB_ERROR_NO_DEVICE;
+    EXPECT_FALSE(manager.updateConfiguration({{"GPU0", usb}}));
+    EXPECT_TRUE(manager.mcuMap.contains("HPM"));
+    EXPECT_TRUE(manager.mcuMap.contains("GPU0"));
+    EXPECT_EQ(manager.context, nullptr);
+    EXPECT_FALSE(manager.updateDevInfo("GPU0"));
+
+    EXPECT_TRUE(manager.updateConfiguration({{"HPM", first}}));
+    EXPECT_EQ(manager.context, nullptr);
+
+    libusbInitResult = LIBUSB_SUCCESS;
+    ASSERT_TRUE(manager.updateConfiguration({{"GPU0", usb}}));
+    ASSERT_NE(manager.context, nullptr);
+    EXPECT_TRUE(manager.mcuMap.contains("GPU0"));
+
+    // Once the context exists, the same discovery must not reinitialize it.
+    libusbInitResult = LIBUSB_ERROR_NO_DEVICE;
+    EXPECT_TRUE(manager.updateConfiguration({{"GPU0", usb}}));
+    EXPECT_NE(manager.context, nullptr);
+}
+
+TEST_F(MCURecoveryTest, MixedStartupConfigSurvivesUsbInitFailure)
+{
+    using mcu_recovery_manager::MCUInfo;
+    using mcu_recovery_manager::MCURecoveryManager;
+
+    MCURecoveryManager manager;
+    MCUInfo i2c;
+    i2c.interfaceType = MCUInfo::InterfaceType::I2C;
+    i2c.i2cBus = 4;
+    i2c.normalI2cAddress = 0x10;
+    i2c.recoveryI2cAddress = 0x20;
+    MCUInfo usb;
+    usb.interfaceType = MCUInfo::InterfaceType::USB;
+    usb.usbPort = "1-2";
+
+    libusbInitResult = LIBUSB_ERROR_NO_DEVICE;
+    EXPECT_FALSE(manager.initialize({{"HPM", i2c}, {"GPU0", usb}}));
+    ASSERT_TRUE(manager.mcuMap.contains("HPM"));
+    EXPECT_TRUE(manager.mcuMap.contains("GPU0"));
+    EXPECT_FALSE(manager.updateDevInfo("GPU0"));
+
+    ioctlExpectations.push_back({I2C_SLAVE});
+    ioctlExpectations.push_back({I2C_SMBUS});
+    ioctlExpectations.push_back({I2C_SLAVE, -1, ENXIO});
+    EXPECT_TRUE(manager.updateDevInfo("HPM"));
+    EXPECT_TRUE(manager.isHealthy("HPM"));
+}
+
+TEST_F(MCURecoveryTest, UnknownDeviceDoesNotCreateDefaultUSBEntry)
+{
+    using mcu_recovery_manager::MCURecoveryManager;
+
+    MCURecoveryManager manager;
+    ASSERT_TRUE(manager.initialize({}));
+    EXPECT_FALSE(manager.updateDevInfo("GPU0"));
+    EXPECT_FALSE(manager.enterRecoveryMode("GPU0"));
+    EXPECT_TRUE(manager.mcuMap.empty());
+    EXPECT_EQ(manager.mcuDevices.size(), 0u);
+}
+
+TEST_F(MCURecoveryTest, EmptyUSBPortAndUnknownTransportFailBeforeProbe)
+{
+    using mcu_recovery_manager::MCUInfo;
+    using mcu_recovery_manager::MCURecoveryManager;
+
+    MCURecoveryManager manager;
+    MCUInfo emptyUSB;
+    emptyUSB.interfaceType = MCUInfo::InterfaceType::USB;
+    MCUInfo unknown;
+    ASSERT_TRUE(
+        manager.initialize({{"empty", emptyUSB}, {"unknown", unknown}}));
+    EXPECT_FALSE(manager.updateDevInfo("empty"));
+    EXPECT_FALSE(manager.updateDevInfo("unknown"));
+    EXPECT_EQ(manager.mcuDevices.size(), 0u);
+}
+
 TEST_F(MCURecoveryTest, InitializeProbeI2cAndGpioPathsAreCovered)
 {
     using mcu_recovery_manager::MCUInfo;
@@ -1061,7 +1177,7 @@ TEST_F(MCURecoveryTest,
     modeManager.mcuDevices["single"].recoveryPin =
         gpiod::find_line("REC_SINGLE");
 
-    modeManager.enterRecoveryMode("single");
+    EXPECT_FALSE(modeManager.enterRecoveryMode("single"));
     modeManager.exitRecoveryMode("single");
     modeManager.enterRecoveryModeAll();
 }
@@ -1096,7 +1212,7 @@ TEST_F(MCURecoveryTest, RecoveryModeUsbStatusAndResetFlowsAreCovered)
     ASSERT_TRUE(manager.initialize({{"usb", usbInfo}, {"i2c", i2cInfo}},
                                    nullptr, true));
 
-    manager.enterRecoveryMode("usb");
+    EXPECT_TRUE(manager.enterRecoveryMode("usb"));
     manager.exitRecoveryMode("usb");
     manager.enterRecoveryModeAll();
     EXPECT_FALSE(usleepCalls.empty());
@@ -1109,7 +1225,7 @@ TEST_F(MCURecoveryTest, RecoveryModeUsbStatusAndResetFlowsAreCovered)
     missingInfo.device = "missing";
     missingInfo.interfaceType = MCUInfo::InterfaceType::I2C;
     manager.mcuMap["missing"] = missingInfo;
-    manager.enterRecoveryMode("missing");
+    EXPECT_FALSE(manager.enterRecoveryMode("missing"));
     manager.exitRecoveryMode("missing");
 
     FakeUsbDeviceInfo okInfo;
@@ -2050,6 +2166,14 @@ TEST_F(MCURecoveryNoUdevTest, UsbRescanReopensLibusbBetweenRetries)
     EXPECT_FALSE(manager.updateUsbDevInfo("usb"));
     EXPECT_TRUE(deviceListResponses.empty());
     EXPECT_EQ(sleepCalls.size(), 3u);
+    EXPECT_EQ(manager.context, nullptr);
+
+    // The next public probe reopens the context without a config update.
+    libusbInitResult = LIBUSB_SUCCESS;
+    pushDeviceListResponse(1, {device});
+    EXPECT_TRUE(manager.updateDevInfo("usb"));
+    EXPECT_NE(manager.context, nullptr);
+    EXPECT_EQ(manager.getBusNumber("usb"), 6);
 }
 
 TEST_F(MCURecoveryNoUdevTest, BlhostTargetComesFromSysfsAfterIspEntry)
