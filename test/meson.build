@@ -214,3 +214,16 @@ test(
     ),
     workdir: meson.current_source_dir(),
 )
+
+
+test(
+    'test_recovery_resource_refresh',
+    executable(
+        'test_recovery_resource_refresh',
+        'test_recovery_resource_refresh.cpp',
+        implicit_include_directories: false,
+        dependencies: [gtest, phosphor_logging],
+        include_directories: include_directories('../fw-status'),
+    ),
+    workdir: meson.current_source_dir(),
+)
