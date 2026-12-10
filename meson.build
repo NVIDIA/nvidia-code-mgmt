@@ -29,9 +29,6 @@ if cpp.get_id() == 'clang'
         '-Wno-keyword-macro',
         '-Wno-unknown-pragmas',
         '-Wno-unused-but-set-variable',
-        # more pre-existing clang-only findings keep surfacing; report them
-        # as warnings instead of failing the build
-        '-Wno-error',
         language: ['cpp'],
     )
 endif
