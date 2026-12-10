@@ -24,7 +24,7 @@ constexpr static size_t AP0_BOOT_COMPLETE_TIMEOUT_BIT = 27;
 
 #define private public
 #define protected public
-#include "../fw-status/mctp_discovery_resource.hpp"
+#include "../fw-status/mctp_endpoint_status_resource.hpp"
 #undef protected
 #undef private
 
@@ -137,6 +137,16 @@ sdbusplus::message::message
     return msg;
 }
 
+sdbusplus::message::message makeOwnerChangedMessage(sdbusplus::bus_t& bus,
+                                                    const std::string& oldOwner,
+                                                    const std::string& newOwner)
+{
+    auto msg = bus.new_signal("/org/freedesktop/DBus", "org.freedesktop.DBus",
+                              "NameOwnerChanged");
+    msg.append(std::string(mctpService), oldOwner, newOwner);
+    return msg;
+}
+
 int dispatchMatchCallback(const std::unique_ptr<sdbusplus::bus::match_t>& match,
                           sdbusplus::message::message& msg)
 {
@@ -234,6 +244,83 @@ TEST_F(MCTPDiscoveryResourceTest, SimulateDeenumeration)
     resource.clearMctpObjectPath();
     EXPECT_FALSE(resource.isDeviceEnumerated());
     EXPECT_TRUE(resource.wasDeviceEnumeratedBefore());
+}
+
+TEST_F(MCTPDiscoveryResourceTest, OwnerChangeRefreshesExistingEndpoint)
+{
+    auto signalBus = sdbusplus::bus::new_default();
+    const std::string path = std::string(mctpObjPathPrefix) + "42";
+    TestMCTPResource resource(bus, testPath, 42);
+    ASSERT_NE(resource.mctpOwnerChangedMatch, nullptr);
+
+    auto emptyOwner = makeOwnerChangedMessage(signalBus, "", ":1.2");
+    ASSERT_GT(dispatchMatchCallback(resource.mctpOwnerChangedMatch, emptyOwner),
+              0);
+    EXPECT_FALSE(resource.isDeviceEnumerated());
+    EXPECT_EQ(resource.updateHealthCallCount, 0);
+
+    auto lost = makeOwnerChangedMessage(signalBus, ":1.2", "");
+    ASSERT_GT(dispatchMatchCallback(resource.mctpOwnerChangedMatch, lost), 0);
+    test::fw_status_fake_dbus::setProperty(path, mctpEndpointIntfName, "EID",
+                                           uint8_t{42});
+    auto acquired = makeOwnerChangedMessage(signalBus, "", ":1.3");
+    ASSERT_GT(dispatchMatchCallback(resource.mctpOwnerChangedMatch, acquired),
+              0);
+    EXPECT_EQ(resource.getMctpObjectPath(), path);
+    EXPECT_TRUE(resource.wasDeviceEnumeratedBefore());
+    EXPECT_EQ(resource.updateHealthCallCount, 1);
+
+    auto replaced = makeOwnerChangedMessage(signalBus, ":1.3", ":1.4");
+    ASSERT_GT(dispatchMatchCallback(resource.mctpOwnerChangedMatch, replaced),
+              0);
+    EXPECT_EQ(resource.updateHealthCallCount, 1);
+
+    // The old owner can disappear without sending InterfacesRemoved.
+    auto disconnected = makeOwnerChangedMessage(signalBus, ":1.4", "");
+    ASSERT_GT(
+        dispatchMatchCallback(resource.mctpOwnerChangedMatch, disconnected), 0);
+    EXPECT_FALSE(resource.isDeviceEnumerated());
+    EXPECT_TRUE(resource.wasDeviceEnumeratedBefore());
+    EXPECT_EQ(resource.updateHealthCallCount, 2);
+}
+
+TEST_F(MCTPDiscoveryResourceTest, ReportsHealthFromDiscoveryAndChassisPower)
+{
+    using Health = HealthServer::HealthType;
+    using State = OperationalStatusServer::StateType;
+    MCTPEndpointStatusResource resource(bus, testPath, 42);
+    resource.setConnectedToChassis(true);
+    resource.setChassisPowerState(
+        "xyz.openbmc_project.State.Chassis.PowerState.On");
+    resource.updateHealth();
+    EXPECT_EQ(resource.health(), Health::Critical);
+    EXPECT_EQ(resource.state(), State::Absent);
+
+    resource.setChassisPowerState(
+        "xyz.openbmc_project.State.Chassis.PowerState.Off");
+    resource.updateHealth();
+    EXPECT_EQ(resource.health(), Health::Warning);
+    EXPECT_EQ(resource.state(), State::UnavailableOffline);
+
+    resource.setChassisPowerState(
+        "xyz.openbmc_project.State.Chassis.PowerState.On");
+    resource.setPowerOnSettling(true);
+    resource.updateHealth();
+    EXPECT_EQ(resource.health(), Health::Warning);
+    EXPECT_EQ(resource.state(), State::UnavailableOffline);
+
+    auto signalBus = sdbusplus::bus::new_default();
+    const std::string path = std::string(mctpObjPathPrefix) + "42";
+    auto added = makeInterfacesAddedMessage(signalBus, path, uint8_t{42});
+    ASSERT_GT(dispatchMatchCallback(resource.endpointAddedMatch, added), 0);
+    EXPECT_EQ(resource.health(), Health::OK);
+    EXPECT_EQ(resource.state(), State::Enabled);
+
+    resource.setPowerOnSettling(false);
+    auto removed = makeInterfacesRemovedMessage(signalBus, path);
+    ASSERT_GT(dispatchMatchCallback(resource.endpointRemovedMatch, removed), 0);
+    EXPECT_EQ(resource.health(), Health::Critical);
+    EXPECT_EQ(resource.state(), State::UnavailableOffline);
 }
 
 TEST_F(MCTPDiscoveryResourceTest,

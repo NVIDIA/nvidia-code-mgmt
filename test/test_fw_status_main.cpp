@@ -2602,6 +2602,25 @@ TEST_F(FWStatusMainTest, CheckEntityManagerAvailabilityIgnoresUnrelatedSignal)
     EXPECT_TRUE(resources.empty());
 }
 
+TEST_F(FWStatusMainTest, PublishesMctpEndpointStatusOnlyWithValidEid)
+{
+    using test::fw_status_fake_dbus::setProperty;
+    setProperty("/xyz/openbmc_project/inventory/mctp_missing_eid",
+                mctpEndpointStatusInterface, "hasChassisPowerSource", true);
+    setProperty("/xyz/openbmc_project/inventory/mctp_invalid_eid",
+                mctpEndpointStatusInterface, "EID", uint64_t{256});
+    setProperty("/xyz/openbmc_project/inventory/mctp_valid_eid",
+                mctpEndpointStatusInterface, "EID", uint64_t{42});
+
+    publishDBusRecoveryObject();
+
+    ASSERT_EQ(resources.size(), 1u);
+    const auto* endpoint =
+        dynamic_cast<MCTPEndpointStatusResource*>(resources.front().get());
+    ASSERT_NE(endpoint, nullptr);
+    EXPECT_EQ(endpoint->fetchEid(), 42);
+}
+
 TEST_F(FWStatusMainTest, CheckForRecoveryConfigDetectsProbeType)
 {
     using test::fw_status_fake_dbus::setProperty;
