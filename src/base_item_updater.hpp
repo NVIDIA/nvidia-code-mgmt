@@ -84,11 +84,14 @@ class BaseItemUpdater : public DBUSUtils
     void addSupportedModels(const std::string& supportedDevices)
     {
         std::vector<std::string> supportedModels;
-        boost::split(supportedModels, supportedDevices, boost::is_any_of("|"));
+        // A char predicate avoids boost::is_any_of's heap-allocated set
+        const auto isPipe = [](char c) { return c == '|'; };
+        const auto isColon = [](char c) { return c == ':'; };
+        boost::split(supportedModels, supportedDevices, isPipe);
         for (const std::string& sm : supportedModels)
         {
             std::vector<std::string> manufactureModel;
-            boost::split(manufactureModel, sm, boost::is_any_of(":"));
+            boost::split(manufactureModel, sm, isColon);
             /* expected string format <Manufacture>:<Model>:<UUID> */
             if (manufactureModel.size() == 3)
             {

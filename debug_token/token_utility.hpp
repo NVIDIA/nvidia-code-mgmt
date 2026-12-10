@@ -215,14 +215,17 @@ struct TokenUtility
     {
         std::vector<std::string> rxBytes;
         std::vector<std::string> lines;
-        boost::split(lines, output, boost::is_any_of("\n"));
+        // A char predicate avoids boost::is_any_of's heap-allocated set
+        const auto isNewline = [](char c) { return c == '\n'; };
+        const auto isSpace = [](char c) { return c == ' '; };
+        boost::split(lines, output, isNewline);
         for (std::string& line : lines)
         {
             if (line.find("RX: ") == 0)
             {
                 boost::algorithm::trim(line);
                 boost::replace_all(line, "RX: ", "");
-                boost::split(rxBytes, line, boost::is_any_of(" "));
+                boost::split(rxBytes, line, isSpace);
             }
         }
         return rxBytes;
