@@ -537,11 +537,11 @@ class ConnectXResource : public MCTPDiscoveryResource
 
         // The lines sit on an I2C expander that shares its bus with the NIC
         // and the SMA, so a write can time out under bus traffic. Retry.
-        std::string error =
-            "Failed to initialize GPIO lines for force recovery";
+        std::string error;
         for (unsigned int attempt = 1; attempt <= forceRecoveryAttempts;
              ++attempt)
         {
+            error = "Failed to initialize GPIO lines for force recovery";
             if (initGpioLines())
             {
                 try

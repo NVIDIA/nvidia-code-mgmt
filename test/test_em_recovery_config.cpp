@@ -386,15 +386,15 @@ TEST_F(EmRecoveryConfigTest, StrReadsStringsAndIntegersOnly)
     EXPECT_EQ(rec::str(nullptr), "");
 }
 
-TEST_F(EmRecoveryConfigTest, UsbBusComesFromTheRootHubOrDefaults)
+TEST_F(EmRecoveryConfigTest, UsbBusComesFromTheRootHubOrThrows)
 {
     char dirTemplate[] = "/tmp/emrecXXXXXX";
     const std::string dir = mkdtemp(dirTemplate);
-    EXPECT_EQ(realUsbBusResolver(dir + "/missing"), rec::defaultUsbBus);
-    EXPECT_EQ(realUsbBusResolver(dir), rec::defaultUsbBus);
+    EXPECT_THROW(realUsbBusResolver(dir + "/missing"), std::runtime_error);
+    EXPECT_THROW(realUsbBusResolver(dir), std::runtime_error);
     std::filesystem::create_directory(dir + "/other");
     std::filesystem::create_directory(dir + "/usb3");
-    EXPECT_EQ(realUsbBusResolver(dir), rec::defaultUsbBus);
+    EXPECT_THROW(realUsbBusResolver(dir), std::runtime_error);
     std::ofstream(dir + "/usb3/busnum") << "3\n";
     EXPECT_EQ(realUsbBusResolver(dir), "3");
     std::filesystem::remove_all(dir);
@@ -994,4 +994,148 @@ TEST_F(EmRecoveryConfigTest, SpiRecordsAreOnlyTranslatedOnce)
     EXPECT_EQ(std::get<std::string>(props.at("USBPort")), "1-1.1");
     EXPECT_FALSE(
         objects.at(third).contains(std::string(rec::spiIface) + ".Gpio0"));
+}
+
+TEST_F(EmRecoveryConfigTest, ConnectXKeepsItsRecordWithoutTheSmaUsbBus)
+{
+    device("SMA_0", "cx_sma", 62,
+           {{"Medium", std::string("usb")},
+            {"Port", std::string("1.1")},
+            {"RootHubPath", std::string("/nohub")}},
+           {}, false);
+    device(
+        "CX_1", "nic", 74,
+        {{"Medium", std::string("bridge")}, {"Bridge", std::string("SMA_0")}},
+        {{"RecoveryType", std::string("ConnectX")}});
+    rec::usbBusResolver = [](const std::string&) -> std::string {
+        throw std::runtime_error("no usb bus");
+    };
+
+    auto* cx = record("ConnectXRecovery", "FW_CX_1");
+    ASSERT_NE(cx, nullptr);
+    EXPECT_FALSE(cx->contains("SMAName"));
+    EXPECT_FALSE(cx->contains("SMAUSBPort"));
+    EXPECT_EQ(std::get<uint64_t>(cx->at("EID")), 74U);
+}
+
+TEST_F(EmRecoveryConfigTest, AWithheldRecordNoLongerAnswersPropertyReads)
+{
+    device("SMA_0", "cx_sma", 62,
+           {{"Medium", std::string("usb")},
+            {"Port", std::string("1.1")},
+            {"RootHubPath", std::string("/hub")}},
+           {}, false);
+    device("MCU_0", "mcu", 10,
+           {{"Medium", std::string("usb")},
+            {"Port", std::string("1.2")},
+            {"RootHubPath", std::string("/hub")}},
+           {{"RecoveryType", std::string("USBRCM")}});
+    ASSERT_NE(record("USBRCMRecovery", "FW_MCU_0"), nullptr);
+    const std::string path =
+        std::string(plat) + "/" + rec::pathSegment("FW_MCU_0");
+    ASSERT_TRUE(rec::derivedRecords().contains(path));
+
+    // The transport goes away: the device is no longer recoverable.
+    objects.erase(std::string(plat) + "/MCU_0");
+    device("MCU_0", "mcu", 10, {}, {{"RecoveryType", std::string("USBRCM")}});
+    rec::expand(objects);
+    EXPECT_FALSE(rec::derivedRecords().contains(path));
+}
+
+TEST_F(EmRecoveryConfigTest, CountsTheSpiRecordsWithheldForAMissingUsbBus)
+{
+    device("SMA_0", "cx_sma", 60,
+           {{"Medium", std::string("usb")},
+            {"Port", std::string("1.1")},
+            {"RootHubPath", std::string("/hub")}},
+           {}, false);
+    rec::usbBusResolver = [](const std::string&) -> std::string {
+        throw std::runtime_error("no usb bus");
+    };
+    objects[spiPath] = spiRecord();
+    rec::expand(objects);
+    EXPECT_EQ(rec::withheldRecords(), 1U);
+    EXPECT_FALSE(objects[spiPath].contains(rec::spiIface));
+
+    rec::usbBusResolver = [](const std::string&) { return "1"; };
+    objects[spiPath] = spiRecord();
+    rec::expand(objects);
+    EXPECT_EQ(rec::withheldRecords(), 0U);
+    EXPECT_TRUE(objects[spiPath].contains(rec::spiIface));
+}
+
+TEST(EmRecoveryConfigSpiRetry, PollsOnlyWhileARecordIsWithheldAndBounded)
+{
+    size_t retries = 0;
+    rec::withheldRecords() = 0;
+    EXPECT_FALSE(rec::busRetryDue(retries));
+    EXPECT_EQ(retries, 0U);
+
+    rec::withheldRecords() = 1;
+    for (size_t i = 0; i < rec::busMaxRetries; ++i)
+    {
+        EXPECT_TRUE(rec::busRetryDue(retries));
+    }
+    EXPECT_FALSE(rec::busRetryDue(retries));
+    EXPECT_EQ(retries, rec::busMaxRetries);
+    rec::withheldRecords() = 0;
+}
+
+TEST_F(EmRecoveryConfigTest, TheCacheKeepsOnlyWhatTheSnapshotDerives)
+{
+    const auto mcu = [&](const char* name, uint64_t eid) {
+        device(name, "mcu", eid,
+               {{"Medium", std::string("usb")},
+                {"Port", std::string("1.2")},
+                {"RootHubPath", std::string("/hub")}},
+               {{"RecoveryType", std::string("USBRCM")}});
+    };
+    mcu("MCU_0", 10);
+    mcu("MCU_1", 11);
+    ASSERT_NE(record("USBRCMRecovery", "FW_MCU_0"), nullptr);
+    const auto path0 = std::string(plat) + "/" + rec::pathSegment("FW_MCU_0");
+    const auto path1 = std::string(plat) + "/" + rec::pathSegment("FW_MCU_1");
+    ASSERT_TRUE(rec::derivedRecords().contains(path0));
+    ASSERT_TRUE(rec::derivedRecords().contains(path1));
+
+    // One source object disappears entirely; the other still derives.
+    objects.erase(std::string(plat) + "/MCU_1");
+    rec::expand(objects);
+    EXPECT_TRUE(rec::derivedRecords().contains(path0));
+    EXPECT_FALSE(rec::derivedRecords().contains(path1));
+
+    // The last recovery device loses its Recovery interface: no topology,
+    // and nothing derived earlier may linger.
+    objects.at(std::string(plat) + "/MCU_0").erase(rc);
+    rec::expand(objects);
+    EXPECT_TRUE(rec::derivedRecords().empty());
+}
+
+TEST_F(EmRecoveryConfigTest, CountsAUsbRecordWithheldForAMissingUsbBus)
+{
+    device("MCU_0", "mcu", 10,
+           {{"Medium", std::string("usb")},
+            {"Port", std::string("1.2")},
+            {"RootHubPath", std::string("/hub")}},
+           {{"RecoveryType", std::string("USBRCM")}});
+    rec::usbBusResolver = [](const std::string&) -> std::string {
+        throw std::runtime_error("no usb bus");
+    };
+    EXPECT_EQ(record("USBRCMRecovery", "FW_MCU_0"), nullptr);
+    EXPECT_EQ(rec::withheldRecords(), 1U);
+
+    rec::usbBusResolver = [](const std::string&) { return "1"; };
+    EXPECT_NE(record("USBRCMRecovery", "FW_MCU_0"), nullptr);
+    EXPECT_EQ(rec::withheldRecords(), 0U);
+}
+
+TEST(EmRecoveryConfigSpiRetry, AnEpisodeEndsWhenNothingIsWithheld)
+{
+    size_t retries = 0;
+    rec::withheldRecords() = 1;
+    EXPECT_TRUE(rec::busRetryDue(retries));
+    EXPECT_EQ(retries, 1U);
+    rec::withheldRecords() = 0;
+    EXPECT_FALSE(rec::busRetryDue(retries));
+    EXPECT_EQ(retries, 0U);
 }

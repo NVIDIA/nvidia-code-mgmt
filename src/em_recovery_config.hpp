@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <cstdint>
 #include <filesystem>
@@ -13,6 +14,7 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -86,6 +88,40 @@ inline std::map<std::string, InterfaceMap>& derivedRecords()
     return records;
 }
 
+/** @brief Records (SPI, USB MCU/USBRCM, ConnectX ...) the last expand()
+ *         withheld because the root hub of their device had no usb<N>/busnum
+ *         yet. Nothing signals that file appearing, so the reader polls while
+ *         this is not zero. */
+inline std::atomic<size_t>& withheldRecords()
+{
+    static std::atomic<size_t> count{0};
+    return count;
+}
+
+/** @brief Seconds between populate attempts while a record is withheld for a
+ *         missing usb<N>/busnum, and how many attempts one episode makes. */
+constexpr size_t busRetryIntervalSeconds = 5;
+constexpr size_t busMaxRetries = 60;
+
+/** @brief Whether another populate attempt is due; counts it in @p retries.
+ *         False once nothing is withheld (which also ends the episode, so a
+ *         later withhold gets a fresh set of attempts) or the attempts are
+ *         used up. */
+inline bool busRetryDue(size_t& retries)
+{
+    if (withheldRecords() == 0)
+    {
+        retries = 0;
+        return false;
+    }
+    if (retries >= busMaxRetries)
+    {
+        return false;
+    }
+    ++retries;
+    return true;
+}
+
 inline std::optional<Value> derivedProperty(const std::string& path,
                                             const std::string& iface,
                                             const std::string& key)
@@ -135,7 +171,9 @@ inline std::string describe(const PropertyMap& props)
     return out;
 }
 
-/** @brief Resolves the usb bus number of a root hub path (test hook). */
+/** @brief Resolves the usb bus number of a root hub path (test hook).
+ *         Throws std::runtime_error when the root hub has no usb<N>/busnum, so
+ *         a record is never derived with a guessed bus. */
 inline std::function<std::string(const std::string&)> usbBusResolver =
     [](const std::string& rootHubPath) {
         std::error_code ec;
@@ -153,7 +191,8 @@ inline std::function<std::string(const std::string&)> usbBusResolver =
                 return bus;
             }
         }
-        return std::string(defaultUsbBus);
+        throw std::runtime_error("No USB bus found under root hub '" +
+                                 rootHubPath + "'");
     };
 
 // Match the usb<N> root hub directly under the controller, as mctpreactor does.
@@ -399,10 +438,20 @@ inline std::optional<PropertyMap>
             const auto& t = *sma->second;
             if (auto smaPort = prop(t, transportIface, "Port"))
             {
-                r["SMAName"] = sma->first;
-                r["SMAUSBPort"] = usbBusResolver(str(
-                                      prop(t, transportIface, "RootHubPath"))) +
-                                  "-" + str(smaPort);
+                // The SMA presence check is optional: without a USB bus the
+                // record keeps the device's own properties.
+                try
+                {
+                    r["SMAUSBPort"] = usbBusResolver(str(prop(t, transportIface,
+                                                              "RootHubPath"))) +
+                                      "-" + str(smaPort);
+                    r["SMAName"] = sma->first;
+                }
+                catch (const std::exception& e)
+                {
+                    lg2::warning("{NAME}: no SMA USB port, {ERR}", "NAME", name,
+                                 "ERR", e.what());
+                }
             }
         }
     }
@@ -588,6 +637,7 @@ inline void expand(ObjectValueTree& objects)
     // the first snapshot that has the record and never revisit it, so a record
     // whose device is not published yet is withheld, not half translated. The
     // device or its transport arriving is a later interfacesAdded.
+    withheldRecords() = 0;
     for (auto& [path, ifaces] : objects)
     {
         auto it = ifaces.find(spiIface);
@@ -617,6 +667,7 @@ inline void expand(ObjectValueTree& objects)
                     "root hub unavailable or port empty under {CONTROLLER} "
                     "(port {PORT}); SPI object will not be registered",
                     "PATH", path.str, "CONTROLLER", controller, "PORT", port);
+                ++withheldRecords();
                 ifaces.erase(gpio0Iface);
                 ifaces.erase(it);
                 continue;
@@ -627,7 +678,19 @@ inline void expand(ObjectValueTree& objects)
         }
         else
         {
-            it->second["USBPort"] = usbBusResolver(controller) + "-" + port;
+            try
+            {
+                it->second["USBPort"] = usbBusResolver(controller) + "-" + port;
+            }
+            catch (const std::exception& e)
+            {
+                lg2::error("Withholding SPI record {PATH}: {ERR}", "PATH",
+                           path.str, "ERR", e.what());
+                ++withheldRecords();
+                ifaces.erase(gpio0Iface);
+                ifaces.erase(it);
+                continue;
+            }
         }
         it->second.try_emplace("Programmer", std::string("nv_sma_spi"));
         it->second.try_emplace(
@@ -644,6 +707,8 @@ inline void expand(ObjectValueTree& objects)
 
     if (!haveTopology)
     {
+        // Nothing can be derived, so nothing derived earlier may linger.
+        derivedRecords().clear();
         return;
     }
 
@@ -682,8 +747,19 @@ inline void expand(ObjectValueTree& objects)
             continue;
         }
         std::string legacyType;
-        auto record =
-            makeRecord(method, name, kind, ifaces, devices, legacyType);
+        std::optional<PropertyMap> record;
+        try
+        {
+            record =
+                makeRecord(method, name, kind, ifaces, devices, legacyType);
+        }
+        catch (const std::exception& e)
+        {
+            lg2::error("Cannot derive the recovery record of {NAME}: {ERR}",
+                       "NAME", name, "ERR", e.what());
+            ++withheldRecords();
+            continue;
+        }
         if (!record)
         {
             continue;
@@ -697,6 +773,13 @@ inline void expand(ObjectValueTree& objects)
     }
 
     deriveCpuForceRecovery(objects, added);
+
+    // The cache holds what this snapshot derives and nothing else: a record
+    // whose device, transport or bus is gone must stop answering property
+    // reads. expand() always gets a full snapshot of entity-manager.
+    std::erase_if(derivedRecords(), [&added](const auto& entry) {
+        return !added.contains(sdbusplus::object_path(entry.first));
+    });
 
     for (const auto& [path, ifaces] : added)
     {

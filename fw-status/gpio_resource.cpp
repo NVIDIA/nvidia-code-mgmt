@@ -725,7 +725,10 @@ void GPIOResource::updateERoTHealth(GPIOResource::HealthUpdateReason reason)
          *  the MCTP re-discovery
          */
         systemTargetRestarted = initEndpoint();
-        if (!systemTargetRestarted)
+        // initEndpoint() already logged a setup failure of a configured
+        // target; only a missing configuration is reported here.
+        if (!systemTargetRestarted && mctpInterface.empty() &&
+            systemTarget.empty())
         {
             lg2::warning(
                 "No MCTP init target configured for recovered ERoT {OBJ}",
@@ -1139,6 +1142,7 @@ bool GPIOResource::initEndpoint()
     {
         lg2::error("Failed to set up the MCTP endpoint of ERoT {OBJ}: {ERR}",
                    "OBJ", path, "ERR", e.what());
+        return false;
     }
     return true;
 }

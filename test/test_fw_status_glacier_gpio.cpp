@@ -911,13 +911,14 @@ TEST_F(FWStatusGlacierGpioTest, GPIOResourceCoversGuardAndDiscoveryBranches)
     EXPECT_TRUE(test::fw_status_fake_dbus::restartedUnits.empty());
 
     // initEndpoint: with an MCTP interface the EID is assigned through mctpd
-    // and the target is left alone, whatever the outcome of the bus call.
+    // and the target is left alone. The fake bus cannot complete the call, so
+    // the setup fails and initEndpoint reports it instead of claiming success.
     erotIntr.mctpInterface = "mctp-i2c4";
     erotIntr.systemTarget = "erot-intr.target";
-    EXPECT_TRUE(erotIntr.initEndpoint());
+    EXPECT_FALSE(erotIntr.initEndpoint());
     EXPECT_TRUE(test::fw_status_fake_dbus::restartedUnits.empty());
     erotIntr.systemTarget.clear();
-    EXPECT_TRUE(erotIntr.initEndpoint());
+    EXPECT_FALSE(erotIntr.initEndpoint());
     // Neither an interface nor a target: nothing to set up.
     erotIntr.mctpInterface.clear();
     EXPECT_FALSE(erotIntr.initEndpoint());

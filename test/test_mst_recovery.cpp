@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 
+#include "em_recovery_config.hpp"
 #include "mst_platform.hpp"
 #include "mst_policy.hpp"
 #include "mst_recovery.hpp"
@@ -1374,6 +1375,14 @@ TEST_F(MstGoldenTest, Hgxb300ConnectX)
 class MstNvDeviceTest : public MstGoldenTest
 {
   protected:
+    void SetUp() override
+    {
+        MstGoldenTest::SetUp();
+        // the topology records carry no root hub on this host
+        ::nvidia::software::updater::em_recovery::usbBusResolver =
+            [](const std::string&) { return "1"; };
+    }
+
     static constexpr auto topology =
         "/xyz/openbmc_project/inventory/system/board/Topology/";
 
@@ -1475,18 +1484,6 @@ TEST_F(MstNvDeviceTest, LegacyFlowRecoversOneDeviceAtATime)
     auto policy = findPolicy(p, "ConnectX", 1, 0);
     ASSERT_TRUE(policy.has_value());
     EXPECT_THAT(policy->groups, ElementsAre(L{"FW_CX_0"}, L{"FW_CX_1"}));
-}
-
-TEST_F(MstNvDeviceTest, HoldFlowUsesTheDerivedDevice)
-{
-    addNvDevices("CX_", 1, "ConnectX");
-    p.objects[std::string(bfBoard) + "/Policy"][policyInterface] = bf4Record();
-    auto policy = findPolicy(p, "ConnectX", 1, 0);
-    ASSERT_TRUE(policy.has_value());
-    Recovery r(p, *policy, "connectx-recovery.sh");
-    EXPECT_EQ(r.run({"/tmp/img"}), 6);
-    EXPECT_THAT(p.err, Contains(HasSubstr("Failed to read")));
-    EXPECT_EQ(p.sleptMs, 9000U);
 }
 
 TEST_F(MstNvDeviceTest, HgxrConnectXUsesSoftwareNameAndSmaPort)

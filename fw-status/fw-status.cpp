@@ -678,6 +678,40 @@ void reconcileChassisPowerState(const std::string& powerState)
     }
 }
 
+// One-shot timer that re-runs publishDBusRecoveryObject() while a recovery
+// record is withheld for a missing usb<N>/busnum. Nothing signals that file
+// appearing, so without it such a device stays unpublished until an unrelated
+// entity-manager signal arrives.
+std::unique_ptr<sdbusplus::Timer> busnumRetryTimer;
+size_t busnumRetries = 0;
+void publishDBusRecoveryObject();
+
+void scheduleBusnumRetry()
+{
+    namespace rec = nvidia::software::updater::em_recovery;
+    if (!rec::busRetryDue(busnumRetries))
+    {
+        return;
+    }
+    if (!busnumRetryTimer)
+    {
+        busnumRetryTimer = std::make_unique<sdbusplus::Timer>(
+            getEvent().get(), []() { publishDBusRecoveryObject(); });
+    }
+    try
+    {
+        // start() replaces an armed timer, so only one is ever pending.
+        busnumRetryTimer->start(
+            std::chrono::duration_cast<std::chrono::microseconds>(
+                std::chrono::seconds(rec::busRetryIntervalSeconds)));
+    }
+    catch (const std::exception& e)
+    {
+        lg2::error("Failed to start the busnum retry timer: {ERR}", "ERR",
+                   e.what());
+    }
+}
+
 /**
  * @brief Publish the D-Bus recovery object
  *
@@ -688,6 +722,8 @@ void publishDBusRecoveryObject()
     auto dbusUtil = nvidia::software::updater::DBUSUtils(getBus());
     const auto managedObjects = dbusUtil.getManagedObjects(
         entityManagerService, entityManagerObjManager);
+    // expand() withheld what lacks a usb<N>/busnum; look again shortly.
+    scheduleBusnumRetry();
     const auto initialChassisPowerState = dbusUtil.getHostPwrStatus();
     auto& event = getEvent();
 

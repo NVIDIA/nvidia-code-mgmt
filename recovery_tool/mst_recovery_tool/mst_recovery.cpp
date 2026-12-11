@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <format>
+#include <mutex>
 #include <ranges>
 #include <regex>
 #include <thread>
@@ -271,7 +272,13 @@ std::map<std::string, PropertyMap> nvDevices(Platform& platform,
             }
         }
     }
-    rec::expand(objects);
+    {
+        // expand() writes the process-wide derived-record cache, and the
+        // workers of a wave call this at the same time.
+        static std::mutex expandMutex;
+        std::scoped_lock lock(expandMutex);
+        rec::expand(objects);
+    }
     const auto iface = std::string(rec::cfgPrefix) + deviceType + "Recovery";
     std::map<std::string, PropertyMap> devices;
     for (const auto& ifaces : objects | std::views::values)
@@ -545,20 +552,23 @@ std::optional<Recovery::Device> Recovery::readDevice(const std::string& relPath)
     Device dev;
     dev.path = policy.board + "/" + relPath;
     dev.name = basename(relPath);
+    // The workers of a wave run readDevice() at once: read and reload a copy,
+    // never the shared policy.
+    auto devices = policy.devices;
     auto get =
         [&](const std::string& prop) -> std::expected<Value, std::string> {
-        if (policy.devices.empty())
+        if (devices.empty())
         {
             return platform.getProperty(emService, dev.path,
                                         policy.deviceInterface, prop);
         }
-        return derivedProperty(policy.devices, dev.name, prop);
+        return derivedProperty(devices, dev.name, prop);
     };
     for (uint64_t attempt = 1; attempt <= attempts(); ++attempt)
     {
         if (attempt > 1)
         {
-            policy.devices = nvDevices(platform, policy.deviceType);
+            devices = nvDevices(platform, policy.deviceType);
         }
         dev.props.clear();
         bool complete = true;
@@ -1231,11 +1241,6 @@ int Recovery::runHold(std::vector<std::string> args)
             paths = std::move(*found);
             break;
         }
-        policy.devices = nvDevices(platform, policy.deviceType);
-        if (!policy.devices.empty())
-        {
-            break;
-        }
         if (attempt < readAttempts)
         {
             platform.sleepMs(retryDelayMs);
@@ -1252,11 +1257,6 @@ int Recovery::runHold(std::vector<std::string> args)
         {
             matched.push_back(p);
         }
-    }
-    const bool derived = matched.empty() && !policy.devices.empty();
-    if (derived)
-    {
-        matched.push_back(policy.board + "/" + policy.devices.begin()->first);
     }
     if (matched.empty())
     {
@@ -1299,15 +1299,9 @@ int Recovery::runHold(std::vector<std::string> args)
     {
         boundary();
         values.clear();
-        if (derived && attempt > 1)
-        {
-            policy.devices = nvDevices(platform, policy.deviceType);
-        }
         for (const auto* prop : holdProperties)
         {
-            auto v = derived
-                         ? derivedProperty(policy.devices, deviceName, prop)
-                         : platform.getProperty(emService, emPath, iface, prop);
+            auto v = platform.getProperty(emService, emPath, iface, prop);
             if (!v)
             {
                 values.clear();

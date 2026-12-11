@@ -26,4 +26,12 @@ inline bool touchesConfig(const InterfaceMap& ifaces)
                "xyz.openbmc_project.Configuration.NvDevice.Transport");
 }
 
+// The fake snapshot never withholds a record, so no retry is ever due.
+constexpr size_t busRetryIntervalSeconds = 5;
+
+inline bool busRetryDue(size_t&)
+{
+    return false;
+}
+
 } // namespace nvidia::software::updater::em_recovery

@@ -14,6 +14,7 @@
 
 #include <boost/asio/readable_pipe.hpp>
 #include <boost/asio/signal_set.hpp>
+#include <boost/asio/steady_timer.hpp>
 #include <boost/process/v2/process.hpp>
 #include <boost/process/v2/stdio.hpp>
 #include <sdbusplus/exception.hpp>
@@ -22,9 +23,11 @@
 #include <array>
 #include <cerrno>
 #include <charconv>
+#include <chrono>
 #include <cstdint>
 #include <format>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <regex>
 #include <sstream>
@@ -1364,6 +1367,39 @@ void populateSpiObjects()
     }
 }
 
+std::unique_ptr<boost::asio::steady_timer> spiRetryTimer;
+size_t spiRetries = 0;
+bool spiRetryPending = false;
+
+/**
+ * @brief Poll for the USB bus number of an SPI device that was withheld
+ *
+ * Nothing signals usb<N>/busnum appearing after the transport interface, so
+ * populate again every few seconds while a record is withheld for that reason.
+ */
+void scheduleSpiRetry()
+{
+    namespace rec = nvidia::software::updater::em_recovery;
+    // At most one timer is armed, and it is not armed for an attempt that
+    // cannot be made.
+    if (!spiRetryTimer || spiRetryPending || !rec::busRetryDue(spiRetries))
+    {
+        return;
+    }
+    spiRetryPending = true;
+    spiRetryTimer->expires_after(
+        std::chrono::seconds(rec::busRetryIntervalSeconds));
+    spiRetryTimer->async_wait([](const boost::system::error_code& ec) {
+        spiRetryPending = false;
+        if (ec)
+        {
+            return;
+        }
+        populateSpiObjects();
+        scheduleSpiRetry();
+    });
+}
+
 /**
  * @brief Populate existing SPI objects and monitor for newly added objects
  *
@@ -1371,6 +1407,9 @@ void populateSpiObjects()
  */
 void tryPopulateSpiObjects()
 {
+    spiRetryTimer = std::make_unique<boost::asio::steady_timer>(
+        getAsioConnection()->get_io_context());
+
     // Install the match before enumerating existing objects to avoid missing an
     // SPI configuration that Entity Manager adds during initial discovery.
     inventoryObjectMatch = std::make_unique<sdbusplus::bus::match_t>(
@@ -1389,10 +1428,12 @@ void tryPopulateSpiObjects()
                     interfaces))
             {
                 populateSpiObjects();
+                scheduleSpiRetry();
             }
         });
 
     populateSpiObjects();
+    scheduleSpiRetry();
 }
 
 // Keep the event loop alive until child exit callbacks and cleanup retries
