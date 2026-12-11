@@ -535,6 +535,145 @@ TEST_F(EmRecoveryConfigTest, SpiIsTranslatedWithoutARecoveryDevice)
     EXPECT_TRUE(spi.contains(std::string(rec::spiIface) + ".Gpio0"));
 }
 
+namespace
+{
+class NativeSpiConfigTest : public EmRecoveryConfigTest
+{
+  protected:
+    void SetUp() override
+    {
+        EmRecoveryConfigTest::SetUp();
+
+        auto pattern =
+            (std::filesystem::temp_directory_path() / "em-native-spi-XXXXXX")
+                .string();
+        const char* path = mkdtemp(pattern.data());
+        ASSERT_NE(path, nullptr);
+        controller = path;
+
+        device("SMA_0", "bmc_hpm_sma", 60,
+               {{"Medium", std::string("usb")},
+                {"Port", std::string("1.3.4")},
+                {"RootHubPath", controller.string()}},
+               {}, false);
+        auto spi = spiRecord();
+        spi[rec::spiIface]["Programmer"] = std::string("linux_spi");
+        spi[rec::spiIface].erase("MuxGpio");
+        spi[std::string(rec::spiIface) + ".Gpio0"] = gpio0;
+        spi[std::string(rec::spiIface) + ".Gpio1"] = gpio1;
+        objects[spiPath] = std::move(spi);
+    }
+
+    void TearDown() override
+    {
+        if (!controller.empty())
+        {
+            std::filesystem::remove_all(controller);
+        }
+    }
+
+    std::filesystem::path controller;
+    const PropertyMap gpio0{{"GpioLine", std::string("MUX0")},
+                            {"ActiveValue", std::string("low")},
+                            {"DeactiveValue", std::string("high")}};
+    const PropertyMap gpio1{{"GpioLine", std::string("MUX1")},
+                            {"ActiveValue", std::string("high")},
+                            {"DeactiveValue", std::string("low")}};
+};
+} // namespace
+
+TEST_F(NativeSpiConfigTest, DerivesUsbPortAndPreservesExplicitGpios)
+{
+    const auto hub = controller / "usb3";
+    std::filesystem::create_directory(hub);
+    std::filesystem::create_directory(controller / "usbmon");
+
+    rec::expand(objects);
+
+    const auto& spi = objects.at(spiPath);
+    ASSERT_TRUE(spi.contains(rec::spiIface));
+    const auto& props = spi.at(rec::spiIface);
+    EXPECT_EQ(std::get<std::string>(props.at("Programmer")), "linux_spi");
+    EXPECT_EQ(std::get<std::string>(props.at("USBPort")), "3-1.3.4");
+    EXPECT_EQ(std::get<std::string>(props.at(rec::spiUsbRootHub)),
+              hub.string());
+    EXPECT_EQ(spi.at(std::string(rec::spiIface) + ".Gpio0"), gpio0);
+    EXPECT_EQ(spi.at(std::string(rec::spiIface) + ".Gpio1"), gpio1);
+}
+
+TEST_F(NativeSpiConfigTest, WithholdsProfileWithoutPort)
+{
+    std::filesystem::create_directory(controller / "usb3");
+    objects.at(std::string(plat) + "/SMA_0").at(tr).erase("Port");
+    rec::expand(objects);
+
+    EXPECT_FALSE(objects.at(spiPath).contains(rec::spiIface));
+}
+
+TEST_F(NativeSpiConfigTest, PreservesGpioAlongsideLegacyMuxGpio)
+{
+    std::filesystem::create_directory(controller / "usb3");
+    objects.at(spiPath).at(rec::spiIface)["MuxGpio"] = std::string("legacy");
+    rec::expand(objects);
+
+    const auto& spi = objects.at(spiPath);
+    ASSERT_TRUE(spi.contains(rec::spiIface));
+    EXPECT_EQ(spi.at(std::string(rec::spiIface) + ".Gpio0"), gpio0);
+}
+
+TEST_F(NativeSpiConfigTest, WithholdsProfileWithoutRootHub)
+{
+    std::filesystem::create_directory(controller / "usbmon");
+    rec::expand(objects);
+
+    EXPECT_FALSE(objects.at(spiPath).contains(rec::spiIface));
+    EXPECT_FALSE(
+        objects.at(spiPath).contains(std::string(rec::spiIface) + ".Gpio0"));
+}
+
+TEST_F(NativeSpiConfigTest, RejectsNamesThatAreNotUsbRootHubs)
+{
+    std::filesystem::create_directory(controller / "driver");
+    std::filesystem::create_directory(controller / "usb");
+    std::filesystem::create_directory(controller / "usb3-port1");
+    EXPECT_TRUE(rec::spiRootHub(controller.string()).empty());
+
+    const auto hub = controller / "usb12";
+    std::filesystem::create_directory(hub);
+    EXPECT_EQ(rec::spiRootHub(controller.string()), hub);
+}
+
+TEST_F(NativeSpiConfigTest, KeepsFirstRootHubWhenMultipleArePresent)
+{
+    std::filesystem::create_directory(controller / "usb3");
+    std::filesystem::create_directory(controller / "usb4");
+    const auto first = rec::spiRootHub(controller.string());
+    ASSERT_FALSE(first.empty());
+    std::filesystem::create_directory(controller / "usb5");
+    // Compare with the iterator's first valid candidate, not a sorted bus ID.
+    std::filesystem::path expected;
+    for (const auto& entry : std::filesystem::directory_iterator(controller))
+    {
+        if (entry.path().filename().string().starts_with("usb"))
+        {
+            expected = entry.path();
+            break;
+        }
+    }
+    EXPECT_EQ(rec::spiRootHub(controller.string()), expected);
+    rec::expand(objects);
+    EXPECT_EQ(rec::str(rec::prop(objects.at(spiPath), rec::spiIface,
+                                 rec::spiUsbRootHub)),
+              expected.string());
+}
+
+TEST_F(NativeSpiConfigTest, WithholdsProfileWhenControllerDoesNotExist)
+{
+    std::filesystem::remove(controller);
+    rec::expand(objects);
+    EXPECT_FALSE(objects.at(spiPath).contains(rec::spiIface));
+}
+
 TEST_F(EmRecoveryConfigTest, SpiIsWithheldUntilItsDeviceIsPublished)
 {
     objects[spiPath] = spiRecord();
