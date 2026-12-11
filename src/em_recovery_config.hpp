@@ -53,6 +53,7 @@ constexpr auto recoveryMarkerIface =
     "xyz.openbmc_project.Inventory.Item.Recovery_Config";
 constexpr auto usbDfuIface = "xyz.openbmc_project.Configuration.USBDFURecovery";
 constexpr auto spiIface = "xyz.openbmc_project.Configuration.SPI";
+constexpr auto spiUsbRootHub = "SpiUsbRootHub";
 constexpr auto defaultUsbBus = "1";
 
 /** @brief Values that every device of a class shares. */
@@ -154,6 +155,34 @@ inline std::function<std::string(const std::string&)> usbBusResolver =
         }
         return std::string(defaultUsbBus);
     };
+
+// Match the usb<N> root hub directly under the controller, as mctpreactor does.
+inline std::filesystem::path spiRootHub(const std::string& controller)
+{
+    std::filesystem::path selected;
+    std::error_code ec;
+    for (const auto& entry :
+         std::filesystem::directory_iterator(controller, ec))
+    {
+        const auto name = entry.path().filename().string();
+        if (name.starts_with("usb") && name.size() > 3 &&
+            name.find_first_not_of("0123456789", 3) == std::string::npos)
+        {
+            if (selected.empty())
+            {
+                selected = entry.path();
+            }
+            else
+            {
+                lg2::warning("Multiple USB root hubs under {CONTROLLER}: "
+                             "keeping {SELECTED}, ignoring {OTHER}",
+                             "CONTROLLER", controller, "SELECTED",
+                             selected.string(), "OTHER", entry.path().string());
+            }
+        }
+    }
+    return selected;
+}
 
 /**
  * @brief Whether the interfaces of one entity-manager object are a platform
@@ -567,27 +596,49 @@ inline void expand(ObjectValueTree& objects)
         {
             continue;
         }
+        const auto gpio0Iface = std::string(spiIface) + ".Gpio0";
         auto dev = devices.find(str(prop(ifaces, spiIface, "Device")));
         if (dev == devices.end() || !dev->second->contains(transportIface))
         {
-            ifaces.erase(std::string(spiIface) + ".Gpio0");
+            ifaces.erase(gpio0Iface);
             ifaces.erase(it);
             continue;
         }
-        it->second["USBPort"] =
-            usbBusResolver(
-                str(prop(*dev->second, transportIface, "RootHubPath"))) +
-            "-" + str(prop(*dev->second, transportIface, "Port"));
+        const auto controller =
+            str(prop(*dev->second, transportIface, "RootHubPath"));
+        const auto port = str(prop(*dev->second, transportIface, "Port"));
+        if (str(prop(ifaces, spiIface, "Programmer")) == "linux_spi")
+        {
+            const auto hub = spiRootHub(controller);
+            if (hub.empty() || port.empty())
+            {
+                lg2::error(
+                    "Native SPI profile initialization failed for {PATH}: "
+                    "root hub unavailable or port empty under {CONTROLLER} "
+                    "(port {PORT}); SPI object will not be registered",
+                    "PATH", path.str, "CONTROLLER", controller, "PORT", port);
+                ifaces.erase(gpio0Iface);
+                ifaces.erase(it);
+                continue;
+            }
+            it->second[spiUsbRootHub] = hub.string();
+            it->second["USBPort"] =
+                hub.filename().string().substr(3) + "-" + port;
+        }
+        else
+        {
+            it->second["USBPort"] = usbBusResolver(controller) + "-" + port;
+        }
         it->second.try_emplace("Programmer", std::string("nv_sma_spi"));
         it->second.try_emplace(
             "InventoryObjPath",
             std::string("/xyz/openbmc_project/inventory/system"));
-        if (auto gpio = prop(ifaces, spiIface, "MuxGpio"))
+        if (auto gpio = prop(ifaces, spiIface, "MuxGpio");
+            gpio && !ifaces.contains(gpio0Iface))
         {
-            ifaces[std::string(spiIface) + ".Gpio0"] = {
-                {"GpioLine", *gpio},
-                {"ActiveValue", std::string("high")},
-                {"DeactiveValue", std::string("low")}};
+            ifaces[gpio0Iface] = {{"GpioLine", *gpio},
+                                  {"ActiveValue", std::string("high")},
+                                  {"DeactiveValue", std::string("low")}};
         }
     }
 

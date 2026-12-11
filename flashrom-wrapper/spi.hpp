@@ -101,13 +101,13 @@ class Spi : public SpiIntf
     Spi(sdbusplus::bus_t& bus, const std::string& objPath,
         const std::string& usbPort, const std::string& name,
         const std::string& programmer, const std::string& type,
-        const std::string& chipSelect,
+        const std::string& chipSelect, const std::string& usbRootHub,
         const std::vector<std::pair<std::string, bool>>& activeGpios,
         const std::vector<std::pair<std::string, bool>>& deactiveGpios) :
         SpiIntf(bus, objPath.c_str(), action::emit_interface_added),
         usbPort(usbPort), name(name), programmer(programmer), chip(""),
         type(type), chipSelect(chipSelect), activeGpios(activeGpios),
-        deactiveGpios(deactiveGpios)
+        deactiveGpios(deactiveGpios), usbRootHub(usbRootHub)
     {
         if (!getUsbBusNum())
         {
@@ -225,6 +225,9 @@ class Spi : public SpiIntf
      */
     bool getUsbBusNum();
 
+    bool resolveSpiDevice();
+    std::string getFlashromProgrammer() const;
+
     /**
      * @brief function to get USB device number from the
      * /sys/bus/usb/devices/USB_PORT/devnum
@@ -265,6 +268,8 @@ class Spi : public SpiIntf
     std::vector<std::pair<std::string, bool>> deactiveGpios;
     std::string usbBusNum;
     std::string usbDevNum;
+    std::string usbRootHub;
+    std::string spiDevicePath;
 
     // Timer for progress updates
     std::shared_ptr<boost::asio::steady_timer> progressTimer;

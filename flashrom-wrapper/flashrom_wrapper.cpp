@@ -2,6 +2,7 @@
 
 #include "dbusutils.hpp"
 #include "em_recovery_config.hpp"
+#include "native_spi.hpp"
 #include "spi.hpp"
 
 #include <dirent.h>
@@ -14,6 +15,10 @@
 #include <boost/process/v2/stdio.hpp>
 #include <sdbusplus/exception.hpp>
 
+#include <array>
+#include <charconv>
+#include <cstdint>
+#include <format>
 #include <map>
 #include <mutex>
 #include <regex>
@@ -434,13 +439,13 @@ sdbusplus::object_path Spi::readSpi()
 std::vector<std::string> Spi::prepareArgs(Operation ops)
 {
     std::vector<std::string> args;
-    lg2::info("[SPI: {NAME}] USB Bus: {BUS}, Device: {DEV}", "NAME", name,
-              "BUS", usbBusNum, "DEV", usbDevNum);
+    if (programmer != "linux_spi")
+    {
+        lg2::info("[SPI: {NAME}] USB Bus: {BUS}, Device: {DEV}", "NAME", name,
+                  "BUS", usbBusNum, "DEV", usbDevNum);
+    }
 
-    // use chip select, bus, devnum to indicate the spi chip
-    std::string programmerWithDevInfo = programmer + ":cs=" + chipSelect +
-                                        ",bus=" + usbBusNum +
-                                        ",devnum=" + usbDevNum;
+    const auto programmerWithDevInfo = getFlashromProgrammer();
     switch (ops)
     {
         case Operation::Erase:
@@ -490,6 +495,83 @@ std::vector<std::string> Spi::prepareArgs(Operation ops)
             throw std::invalid_argument("Invalid operation");
     }
     return args;
+}
+
+std::string Spi::getFlashromProgrammer() const
+{
+    if (programmer == "linux_spi")
+    {
+        return programmer + ":dev=" + spiDevicePath;
+    }
+    return programmer + ":cs=" + chipSelect + ",bus=" + usbBusNum +
+           ",devnum=" + usbDevNum;
+}
+
+bool Spi::resolveSpiDevice()
+{
+    namespace fs = std::filesystem;
+    spiDevicePath.clear();
+
+    try
+    {
+        uint32_t chipSelectNum = 0;
+        const auto end = chipSelect.data() + chipSelect.size();
+        const auto [parsed, error] =
+            std::from_chars(chipSelect.data(), end, chipSelectNum);
+        if (usbRootHub.empty() || error != std::errc{} || parsed != end)
+        {
+            lg2::error("Invalid native SPI configuration for {NAME}", "NAME",
+                       name);
+            return false;
+        }
+
+        const auto hub = fs::canonical(usbRootHub);
+        const auto sma =
+            fs::canonical(fs::path("/sys/bus/usb/devices") / usbPort);
+        const auto route = usbPort.substr(usbBusNum.size() + 1);
+        const auto relative = sma.lexically_relative(hub);
+        if (relative.empty() || relative == "." || *relative.begin() == ".." ||
+            native_spi::readSysfsLine(sma / "devpath") != route ||
+            native_spi::readSysfsLine(sma / "idVendor") !=
+                std::format("{:04x}", em_recovery::mcuVendorId) ||
+            native_spi::readSysfsLine(sma / "idProduct") !=
+                std::format("{:04x}", em_recovery::mcuProductId))
+        {
+            lg2::error("USB port {PORT} is not the configured HPM SMA", "PORT",
+                       usbPort);
+            return false;
+        }
+
+        const auto match =
+            native_spi::findSpidev("/sys/class/spidev", sma, chipSelectNum);
+        if (match.ambiguous)
+        {
+            lg2::error("Multiple LSTP SPI devices for {PORT}, CS{CS}", "PORT",
+                       usbPort, "CS", chipSelect);
+            return false;
+        }
+
+        const auto selected = fs::path("/dev") / match.deviceName;
+        if (match.deviceName.empty() || !fs::is_character_file(selected))
+        {
+            lg2::error("No LSTP SPI character device for {PORT}, CS{CS}",
+                       "PORT", usbPort, "CS", chipSelect);
+            return false;
+        }
+        spiDevicePath = selected.string();
+        lg2::info("Native SPI target: {NAME}, {PORT}, LSTP channel {CHANNEL}, "
+                  "CS{CS}, {DEVICE}",
+                  "NAME", name, "PORT", usbPort, "CHANNEL",
+                  match.channel ? std::to_string(*match.channel) : "unknown",
+                  "CS", chipSelectNum, "DEVICE", spiDevicePath);
+        return true;
+    }
+    catch (const fs::filesystem_error& error)
+    {
+        lg2::error("Cannot resolve native SPI for {PORT}: {ERROR}", "PORT",
+                   usbPort, "ERROR", error.what());
+        return false;
+    }
 }
 
 bool Spi::getUsbBusNum()
@@ -570,7 +652,14 @@ SpiFailureReason Spi::startSpiOperation(Operation ops)
         return SpiFailureReason::HostPowerNotOff;
     }
     lg2::info("[SPI: {NAME}] Host is powered off.", "NAME", name);
-    if (!getUsbDevNum())
+    if (programmer == "linux_spi")
+    {
+        if (!resolveSpiDevice())
+        {
+            return SpiFailureReason::Unavailable;
+        }
+    }
+    else if (!getUsbDevNum())
     {
         lg2::error("[SPI: {NAME}] Failed to get Device number", "NAME", name);
         return SpiFailureReason::Unavailable;
@@ -827,9 +916,7 @@ std::string Spi::detectChipModel()
     lg2::info("[SPI: {NAME}] Detecting chip model...", "NAME", name);
 
     // Build flashrom command without -c parameter to auto-detect chip
-    std::string programmerWithDevInfo = programmer + ":cs=" + chipSelect +
-                                        ",bus=" + usbBusNum +
-                                        ",devnum=" + usbDevNum;
+    const auto programmerWithDevInfo = getFlashromProgrammer();
 
     std::vector<std::string> args = {"-p", programmerWithDevInfo};
 
@@ -1073,11 +1160,13 @@ void populateSpiObjects()
                 getString(interfaces, spiObjectInterfaces, "Programmer");
             const auto type =
                 getString(interfaces, spiObjectInterfaces, "Type");
-            const auto chipSelect = std::to_string(
-                getUint64(interfaces, spiObjectInterfaces, "ChipSelect"));
             const auto inventoryObjPath =
                 getString(interfaces, spiObjectInterfaces, "InventoryObjPath");
 
+            const auto usbRootHub = nvidia::software::updater::em_recovery::str(
+                nvidia::software::updater::em_recovery::prop(
+                    interfaces, spiObjectInterfaces,
+                    nvidia::software::updater::em_recovery::spiUsbRootHub));
             auto activeGpios = std::vector<std::pair<std::string, bool>>();
             auto deactiveGpios = std::vector<std::pair<std::string, bool>>();
             for (auto i = 0; i < maxGpios; i++)
@@ -1104,6 +1193,17 @@ void populateSpiObjects()
                 }
             }
 
+            if (programmer == "linux_spi" &&
+                (usbRootHub.empty() || activeGpios.empty() ||
+                 !interfaces.at(spiObjectInterfaces).contains("ChipSelect")))
+            {
+                lg2::error("Incomplete native SPI configuration for {NAME}",
+                           "NAME", name);
+                continue;
+            }
+
+            const auto chipSelect = std::to_string(
+                getUint64(interfaces, spiObjectInterfaces, "ChipSelect"));
             auto chassisName = emObjectPath.parent_path().filename();
             auto objPath = inventoryObjPath + "/" + chassisName + "/SPI";
             if (spiDevicePaths.contains(objPath))
@@ -1115,7 +1215,7 @@ void populateSpiObjects()
                       chassisName, "OBJ_PATH", objPath);
             spiDevices.push_back(std::make_unique<Spi>(
                 getBus(), objPath, usbPort, chassisName, programmer, type,
-                chipSelect, activeGpios, deactiveGpios));
+                chipSelect, usbRootHub, activeGpios, deactiveGpios));
             spiDevicePaths.insert(objPath);
         }
     }
@@ -1137,9 +1237,11 @@ void tryPopulateSpiObjects()
             std::map<std::string, std::map<std::string, Value>> interfaces;
             msg.read(objPath, interfaces);
 
-            // An SPI record that names its device is withheld until the
-            // device's transport is published (see em_recovery::expand).
+            // The SPI record can arrive before its transport or first GPIO.
+            // Re-read the snapshot when either dependent interface appears.
             if (interfaces.contains(spiObjectInterfaces) ||
+                interfaces.contains(std::string(spiObjectInterfaces) +
+                                    ".Gpio0") ||
                 nvidia::software::updater::em_recovery::completesSpi(
                     interfaces))
             {
