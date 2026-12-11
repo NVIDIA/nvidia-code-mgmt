@@ -1,0 +1,188 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES.
+// All rights reserved.
+
+// Production method bodies are inserted by extract_spi_lifecycle.py.
+// Keep assertions enabled even in release test builds.
+#undef NDEBUG
+#include <system_error>
+
+#include <gtest/gtest.h>
+namespace boost
+{
+namespace system = std;
+}
+#include <poll.h>
+#include <signal.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <array>
+#include <cassert>
+#include <chrono>
+#include <cstring>
+#include <memory>
+#include <regex>
+#include <string>
+#include <thread>
+#include <vector>
+namespace lg2
+{
+template <class... T>
+void info(T&&...)
+{}
+template <class... T>
+void error(T&&...)
+{}
+} // namespace lg2
+namespace boost::asio
+{
+class readable_pipe
+{
+    int fd = -1;
+
+  public:
+    explicit readable_pipe(int)
+    {}
+    ~readable_pipe()
+    {
+        if (is_open())
+            close();
+    }
+    bool is_open()
+    {
+        return fd >= 0;
+    }
+    int native_handle()
+    {
+        return fd;
+    }
+    void close()
+    {
+        ::close(fd);
+        fd = -1;
+    }
+    void adopt(int other)
+    {
+        fd = other;
+    }
+};
+} // namespace boost::asio
+enum class Mode
+{
+    Healthy,
+    Silent,
+    CloseThenHang,
+    ValidOutputThenHang,
+    Chatty
+};
+Mode mode = Mode::Healthy;
+namespace boost::process::v2
+{
+struct process_stdio
+{
+    void* in;
+    asio::readable_pipe& out;
+    void* err;
+};
+class process
+{
+    int pid;
+    bool reaped = false;
+
+  public:
+    process(int, const char*, const std::vector<std::string>&,
+            process_stdio stdio)
+    {
+        int fds[2];
+        assert(::pipe(fds) == 0);
+        pid = ::fork();
+        assert(pid >= 0);
+        if (pid == 0)
+        {
+            ::close(fds[0]);
+            const char* model = R"(Found Macronix flash chip "MX66U1G45G"
+)";
+            if (mode == Mode::Healthy || mode == Mode::ValidOutputThenHang)
+                if (::write(fds[1], model, strlen(model)) < 0)
+                    _exit(2);
+            if (mode == Mode::Healthy)
+                _exit(0);
+            if (mode == Mode::CloseThenHang)
+                ::close(fds[1]);
+            if (mode == Mode::Chatty)
+            {
+                while (::write(fds[1], model, strlen(model)) >= 0)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            ::pause();
+            _exit(1);
+        }
+        ::close(fds[1]);
+        stdio.out.adopt(fds[0]);
+    }
+    bool running(system::error_code& ec)
+    {
+        if (reaped)
+            return false;
+        int status;
+        const int result = ::waitpid(pid, &status, WNOHANG);
+        if (result < 0)
+            ec.assign(errno, system::system_category());
+        reaped = result > 0;
+        return result == 0;
+    }
+    ~process()
+    {
+        if (!reaped)
+        {
+            ::kill(pid, SIGKILL);
+            ::waitpid(pid, nullptr, 0);
+        }
+    }
+};
+} // namespace boost::process::v2
+struct Conn
+{
+    int get_io_context()
+    {
+        return 0;
+    }
+};
+Conn* getAsioConnection()
+{
+    static Conn c;
+    return &c;
+}
+struct Spi
+{
+    std::shared_ptr<boost::process::v2::process> currentProcess;
+    std::string name = "SPI";
+    std::string detectChipModel();
+    std::string getFlashromProgrammer()
+    {
+        return "linux_spi:dev=/dev/fake";
+    }
+};
+
+@METHODS@
+
+TEST(SpiLifecycle, Probe)
+{
+    using namespace std::chrono;
+    Spi spi;
+    assert(spi.detectChipModel() == "MX66U1G45G");
+    assert(!spi.currentProcess);
+    for (auto scenario : {Mode::Silent, Mode::CloseThenHang,
+                          Mode::ValidOutputThenHang, Mode::Chatty})
+    {
+        mode = scenario;
+        const auto start = steady_clock::now();
+        assert(spi.detectChipModel().empty());
+        const auto elapsed = steady_clock::now() - start;
+        assert(elapsed >= milliseconds(95) && elapsed < seconds(2));
+        assert(spi.currentProcess);
+        spi.currentProcess.reset();
+    }
+}

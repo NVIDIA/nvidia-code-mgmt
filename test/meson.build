@@ -1000,6 +1000,35 @@ test(
     timeout: 120,
 )
 python3 = find_program('python3')
+# Test the production lifecycle methods with GPIO/process doubles. Keeping
+# extraction at build time prevents the test from carrying a copied algorithm.
+foreach lifecycle : ['mux', 'cleanup', 'probe']
+    lifecycle_source = custom_target(
+        'spi_' + lifecycle + '_test_source',
+        input: [
+            '../flashrom-wrapper/flashrom_wrapper.cpp',
+            'spi_' + lifecycle + '_test.cpp.in',
+        ],
+        output: 'spi_' + lifecycle + '_test.cpp',
+        command: [
+            python3,
+            files('extract_spi_lifecycle.py'),
+            lifecycle,
+            '@INPUT0@',
+            '@INPUT1@',
+            '@OUTPUT@',
+        ],
+    )
+    test(
+        'test_spi_' + lifecycle,
+        executable(
+            'test_spi_' + lifecycle,
+            lifecycle_source,
+            dependencies: test_dep,
+        ),
+        timeout: 30,
+    )
+endforeach
 test(
     'test_glacier_recovery_binary',
     python3,

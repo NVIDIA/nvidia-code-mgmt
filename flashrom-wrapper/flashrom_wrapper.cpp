@@ -7,6 +7,8 @@
 
 #include <dirent.h>
 #include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -16,6 +18,7 @@
 #include <sdbusplus/exception.hpp>
 
 #include <array>
+#include <cerrno>
 #include <charconv>
 #include <cstdint>
 #include <format>
@@ -23,6 +26,7 @@
 #include <mutex>
 #include <regex>
 #include <sstream>
+#include <thread>
 #include <unordered_set>
 
 using namespace phosphor::logging;
@@ -151,6 +155,10 @@ void Spi::executeFlashrom(std::vector<std::string> args, Operation ops)
 
         proc->async_wait([this, proc, ops](const boost::system::error_code& ec,
                                            int exit_code) {
+            if (currentProcess != proc)
+            {
+                return;
+            }
             if (ec)
             {
                 if (ec == boost::system::errc::operation_canceled)
@@ -166,7 +174,8 @@ void Spi::executeFlashrom(std::vector<std::string> args, Operation ops)
                 return;
             }
 
-            if (exit_code == 0)
+            currentProcess.reset();
+            if (exit_code == 0 && !abortRequested)
             {
                 if (ops == Operation::Read)
                 {
@@ -182,6 +191,7 @@ void Spi::executeFlashrom(std::vector<std::string> args, Operation ops)
                         return;
                     }
                     dumpFiles.push_back(std::make_pair(dumpFile, fd));
+                    dumpFile.clear();
 
                     if (auto currentProgressObj = getCurrentProgressObj())
                     {
@@ -202,6 +212,7 @@ void Spi::executeFlashrom(std::vector<std::string> args, Operation ops)
     catch (const std::exception& e)
     {
         lg2::error("Failed to start flashrom process: {ERR}", "ERR", e.what());
+        finishSpiOperation(SpiProgress::OperationStatus::Failed);
     }
 }
 
@@ -237,15 +248,6 @@ void Spi::onHostPowerStateChanged(sdbusplus::message_t& msg)
                 "[SPI: {NAME}] SPI operation failed due to the host power not remaining off.",
                 "NAME", name);
 
-            // Terminate the operation process if running
-            if (currentProcess)
-            {
-                lg2::info(
-                    "[SPI: {NAME}] Terminating flashrom process due to host power not remaining off",
-                    "NAME", name);
-                currentProcess->terminate();
-            }
-
             finishSpiOperation(SpiProgress::OperationStatus::Failed);
         }
     }
@@ -261,7 +263,7 @@ void Spi::updateProgress()
 {
     // Check if USB port is still in use (operation in progress) and progress
     // not complete
-    if (!isUsbInUse(usbPort) || currentProgress >= 100)
+    if (abortRequested || !isUsbInUse(usbPort) || currentProgress >= 100)
     {
         return;
     }
@@ -283,12 +285,13 @@ void Spi::updateProgress()
         int intervalMs = (expectedOpTimeSec * 1000) / 10;
 
         progressTimer->expires_after(std::chrono::milliseconds(intervalMs));
-        progressTimer->async_wait([this](const boost::system::error_code& ec) {
-            if (!ec)
-            {
-                updateProgress();
-            }
-        });
+        progressTimer->async_wait(
+            [this, timer = progressTimer](const boost::system::error_code& ec) {
+                if (!ec && timer == progressTimer)
+                {
+                    updateProgress();
+                }
+            });
     }
 }
 
@@ -673,24 +676,46 @@ SpiFailureReason Spi::startSpiOperation(Operation ops)
         return SpiFailureReason::Unavailable;
     }
 
-    setSpiMux();
-
-    // Mark USB port as in use
+    // Reserve the port before requesting any mux lines.
     if (!markUsbInUse(usbPort))
     {
         lg2::error("[SPI: {NAME}] Failed to mark USB port {PORT} as in use.",
                    "NAME", name, "PORT", usbPort);
-        resetSpiMux();
         return SpiFailureReason::Unavailable;
     }
+    if (!setSpiMux())
+    {
+        releaseUsb(usbPort);
+        return SpiFailureReason::Unavailable;
+    }
+    try
+    {
+        const auto failure = prepareSpiOperation(ops);
+        if (failure == SpiFailureReason::None)
+        {
+            return failure;
+        }
+    }
+    catch (const std::exception& error)
+    {
+        lg2::error("Cannot prepare SPI operation for {NAME}: {ERROR}", "NAME",
+                   name, "ERROR", error.what());
+    }
+    finishSpiOperation(SpiProgress::OperationStatus::Failed);
+    return SpiFailureReason::Unavailable;
+}
+
+SpiFailureReason Spi::prepareSpiOperation(Operation ops)
+{
+    // The same timer also retries cleanup if probe cancellation needs to wait.
+    timeoutTimer = std::make_shared<boost::asio::steady_timer>(
+        getAsioConnection()->get_io_context());
 
     // Dynamically detect chip model
     std::string detectedChip = detectChipModel();
     if (detectedChip.empty())
     {
         lg2::error("[SPI: {NAME}] Failed to detect chip model", "NAME", name);
-        releaseUsb(usbPort);
-        resetSpiMux();
         return SpiFailureReason::Unavailable;
     }
 
@@ -729,27 +754,19 @@ SpiFailureReason Spi::startSpiOperation(Operation ops)
     progressTimer = std::make_shared<boost::asio::steady_timer>(
         getAsioConnection()->get_io_context());
 
-    // Create timeout timer, we use 1.5x expected time as timeout
-    timeoutTimer = std::make_shared<boost::asio::steady_timer>(
-        getAsioConnection()->get_io_context());
+    // Use 1.5x the expected transfer time as the timeout.
     int timeoutSeconds = static_cast<int>(expectedOpTimeSec * 1.5);
     lg2::info("[SPI: {NAME}] Timeout set to: {TIMEOUT} seconds", "NAME", name,
               "TIMEOUT", timeoutSeconds);
 
     timeoutTimer->expires_after(std::chrono::seconds(timeoutSeconds));
-    timeoutTimer->async_wait([this](const boost::system::error_code& ec) {
-        if (!ec)
+    timeoutTimer->async_wait([this, timer = timeoutTimer](
+                                 const boost::system::error_code& ec) {
+        if (!ec && timer == timeoutTimer)
         {
             lg2::error(
                 "[SPI: {NAME}] Operation timed out after 1.5x expected time",
                 "NAME", name);
-            if (currentProcess)
-            {
-                lg2::info(
-                    "[SPI: {NAME}] Terminating flashrom process due to timeout",
-                    "NAME", name);
-                currentProcess->terminate();
-            }
             finishSpiOperation(SpiProgress::OperationStatus::Failed);
         }
     });
@@ -770,7 +787,62 @@ SpiFailureReason Spi::startSpiOperation(Operation ops)
 
 void Spi::finishSpiOperation(SpiProgress::OperationStatus opStatus)
 {
-    if (auto currentProgressObj = getCurrentProgressObj())
+    if (currentProcess)
+    {
+        const bool firstStopAttempt = !abortRequested;
+        abortRequested = true;
+        boost::system::error_code ec;
+        const bool running = currentProcess->running(ec);
+        if (running && ::kill(currentProcess->id(), SIGKILL) == -1)
+        {
+            ec.assign(errno, boost::system::system_category());
+        }
+        // terminate() waits synchronously after signaling. Keep the event
+        // loop responsive if the child is still blocked in the kernel.
+        // ECHILD means our child has already been reaped.
+        if (running || (ec && ec != boost::system::errc::no_child_process))
+        {
+            const auto now = std::chrono::steady_clock::now();
+            if (firstStopAttempt || now >= nextStopRetryLog)
+            {
+                lg2::warning("Waiting for flashrom PID {PID} on {PORT} before "
+                             "restoring the SPI mux: {REASON}",
+                             "PID", currentProcess->id(), "PORT", usbPort,
+                             "REASON",
+                             ec ? ec.message() : "process still running");
+                nextStopRetryLog = now + std::chrono::seconds(30);
+            }
+            if (firstStopAttempt)
+            {
+                if (auto* progress = getCurrentProgressObj();
+                    progress && progress->status() ==
+                                    SpiProgress::OperationStatus::InProgress)
+                {
+                    progress->status(SpiProgress::OperationStatus::Failed);
+                }
+            }
+            // The async wait callback might already have returned with an
+            // error, or probe might have timed out without a wait callback.
+            timeoutTimer->expires_after(std::chrono::seconds(1));
+            timeoutTimer->async_wait([this, proc = currentProcess](
+                                         const boost::system::error_code& ec) {
+                if (!ec && proc == currentProcess)
+                {
+                    finishSpiOperation(SpiProgress::OperationStatus::Failed);
+                }
+            });
+            return;
+        }
+        currentProcess.reset();
+    }
+    if (!resetSpiMux())
+    {
+        opStatus = SpiProgress::OperationStatus::Failed;
+    }
+    if (auto* currentProgressObj = getCurrentProgressObj();
+        currentProgressObj && ((abortRequested && progressTimer) ||
+                               currentProgressObj->status() ==
+                                   SpiProgress::OperationStatus::InProgress))
     {
         currentProgressObj->status(opStatus);
         currentProgressObj->progress(100);
@@ -778,6 +850,20 @@ void Spi::finishSpiOperation(SpiProgress::OperationStatus opStatus)
             std::chrono::duration_cast<std::chrono::microseconds>(
                 std::chrono::system_clock::now().time_since_epoch())
                 .count());
+    }
+
+    abortRequested = false;
+
+    // A dump stays pending until the successful read publishes its fd.
+    if (!dumpFile.empty())
+    {
+        if (unlink(dumpFile.c_str()) != 0 && errno != ENOENT)
+        {
+            lg2::warning("Failed to remove unpublished SPI dump {FILE}: {ERR}",
+                         "FILE", dumpFile, "ERR", strerror(errno));
+            dumpFiles.emplace_back(dumpFile, -1);
+        }
+        dumpFile.clear();
     }
 
     // Clean up temporary file for Write operation
@@ -802,8 +888,6 @@ void Spi::finishSpiOperation(SpiProgress::OperationStatus opStatus)
     lg2::info("[SPI: {NAME}] Released USB port {PORT}", "NAME", name, "PORT",
               usbPort);
 
-    resetSpiMux();
-
     // Cancel the progress timer when operation finishes
     if (progressTimer)
     {
@@ -823,48 +907,73 @@ void Spi::finishSpiOperation(SpiProgress::OperationStatus opStatus)
     {
         hostPowerStateMatch.reset();
     }
-
-    currentProcess.reset();
 }
 
-void Spi::setSpiMux()
+bool Spi::setSpiMux()
 {
-    lg2::info("[SPI: {NAME}] Setting SPI MUX...", "NAME", name);
-    for (auto& [gpioLine, value] : activeGpios)
+    try
     {
-        gpiod::line gpio;
-        gpio = gpiod::find_line(gpioLine);
-        if (!gpio)
+        struct ResolvedMuxLine
         {
-            lg2::error("Failed to find the GPIO line: {GPIO}", "GPIO",
-                       gpioLine);
-            continue;
+            gpiod::line line;
+            bool activeValue;
+            bool inactiveValue;
+        };
+
+        // Resolve all lines before changing any output.
+        std::vector<ResolvedMuxLine> lines;
+        lines.reserve(muxGpios.size());
+        requestedMuxLines.reserve(muxGpios.size());
+        for (const auto& gpio : muxGpios)
+        {
+            auto line = gpiod::find_line(gpio.lineName);
+            if (!line)
+            {
+                lg2::error("Failed to find the GPIO line: {GPIO}", "GPIO",
+                           gpio.lineName);
+                return false;
+            }
+            lines.push_back(
+                {std::move(line), gpio.activeValue, gpio.inactiveValue});
         }
-        gpio.request(
-            {"flashrom-wrapper", gpiod::line_request::DIRECTION_OUTPUT, {}});
-        gpio.set_value(value);
-        gpio.release();
+
+        for (auto& [line, activeValue, inactiveValue] : lines)
+        {
+            line.request(
+                {"flashrom-wrapper", gpiod::line_request::DIRECTION_OUTPUT, {}},
+                activeValue);
+            requestedMuxLines.emplace_back(std::move(line), inactiveValue);
+        }
+        return true;
+    }
+    catch (const std::exception& error)
+    {
+        lg2::error("Failed to set SPI MUX for {NAME}: {ERROR}", "NAME", name,
+                   "ERROR", error.what());
+        resetSpiMux();
+        return false;
     }
 }
 
-void Spi::resetSpiMux()
+bool Spi::resetSpiMux()
 {
-    lg2::info("[SPI: {NAME}] Resetting SPI MUX...", "NAME", name);
-    for (auto& [gpioLine, value] : deactiveGpios)
+    bool restored = true;
+    for (auto& [line, value] : requestedMuxLines)
     {
-        gpiod::line gpio;
-        gpio = gpiod::find_line(gpioLine);
-        if (!gpio)
+        try
         {
-            std::cout << "Failed to find the GPIO line: " << gpioLine
-                      << std::endl;
-            continue;
+            line.set_value(value);
         }
-        gpio.request(
-            {"flashrom-wrapper", gpiod::line_request::DIRECTION_OUTPUT, {}});
-        gpio.set_value(value);
-        gpio.release();
+        catch (const std::exception& error)
+        {
+            lg2::error("Failed to restore SPI MUX for {NAME}: {ERROR}", "NAME",
+                       name, "ERROR", error.what());
+            restored = false;
+        }
+        line.release();
     }
+    requestedMuxLines.clear();
+    return restored;
 }
 
 bool Spi::checkDumpFiles()
@@ -929,69 +1038,82 @@ std::string Spi::detectChipModel()
         boost::asio::readable_pipe stdoutPipe(
             getAsioConnection()->get_io_context());
 
-        // Execute flashrom process with output capture
-        boost::process::v2::process proc(
+        const auto deadline =
+            std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        currentProcess = std::make_shared<boost::process::v2::process>(
             getAsioConnection()->get_io_context(), "/usr/sbin/flashrom", args,
             boost::process::v2::process_stdio{
                 .in = nullptr, .out = stdoutPipe, .err = nullptr});
 
-        // Create timeout timer
-        constexpr int detectionTimeoutSec = 10;
-        boost::asio::steady_timer timeoutTimer(
-            getAsioConnection()->get_io_context());
-        timeoutTimer.expires_after(std::chrono::seconds(detectionTimeoutSec));
-
-        bool timedOut = false;
-        timeoutTimer.async_wait([&proc, &timedOut, detectionTimeoutSec,
-                                 this](const boost::system::error_code& ec) {
-            if (!ec)
-            {
-                lg2::error(
-                    "[SPI: {NAME}] Chip detection timed out after {TIMEOUT} seconds",
-                    "NAME", name, "TIMEOUT", detectionTimeoutSec);
-                timedOut = true;
-                proc.terminate();
-            }
-        });
-
-        // Read output synchronously
         std::string output;
         std::array<char, 1024> buffer;
-        boost::system::error_code ec;
-
-        while (true)
+        while (std::chrono::steady_clock::now() < deadline)
         {
-            std::size_t n =
-                stdoutPipe.read_some(boost::asio::buffer(buffer), ec);
-            if (ec)
+            if (!stdoutPipe.is_open())
             {
-                if (ec == boost::asio::error::eof ||
-                    ec == boost::asio::error::broken_pipe)
+                // EOF can precede process exit. Check without blocking.
+                boost::system::error_code ec;
+                if (!currentProcess->running(ec) && !ec)
                 {
-                    break; // End of data
+                    currentProcess.reset();
+                    break;
                 }
-                lg2::error("[SPI: {NAME}] Error reading stdout: {ERR}", "NAME",
-                           name, "ERR", ec.message());
+                if (ec && ec != boost::system::errc::interrupted)
+                {
+                    lg2::error("[SPI: {NAME}] Error waiting for chip probe: "
+                               "{ERR}",
+                               "NAME", name, "ERR", ec.message());
+                    return "";
+                }
+                std::this_thread::sleep_until(
+                    std::min(deadline, std::chrono::steady_clock::now() +
+                                           std::chrono::milliseconds(10)));
+                continue;
+            }
+
+            const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(
+                deadline - std::chrono::steady_clock::now());
+            if (remaining.count() <= 0)
+            {
                 break;
             }
-            if (n > 0)
+            pollfd fd{stdoutPipe.native_handle(), POLLIN, 0};
+            const int ready =
+                ::poll(&fd, 1, static_cast<int>(remaining.count()));
+            if (ready == 0)
             {
-                output.append(buffer.data(), n);
+                break;
+            }
+            if (ready < 0 && errno == EINTR)
+            {
+                continue;
+            }
+            const auto count =
+                ready < 0 ? -1 : ::read(fd.fd, buffer.data(), buffer.size());
+            if (count < 0)
+            {
+                if (errno == EINTR || errno == EAGAIN)
+                {
+                    continue;
+                }
+                lg2::error("[SPI: {NAME}] Error reading chip probe: {ERR}",
+                           "NAME", name, "ERR", strerror(errno));
+                return "";
+            }
+            if (count == 0)
+            {
+                stdoutPipe.close();
+            }
+            else
+            {
+                output.append(buffer.data(), count);
             }
         }
 
-        // Wait for process to complete
-        proc.wait();
-
-        // Cancel timeout timer if process completed successfully
-        timeoutTimer.cancel();
-
-        // Check if we timed out
-        if (timedOut)
+        if (currentProcess)
         {
-            lg2::error(
-                "[SPI: {NAME}] Chip detection was terminated due to timeout",
-                "NAME", name);
+            lg2::error("[SPI: {NAME}] Chip detection timed out", "NAME", name);
+            // The caller stops the child before releasing the mux and port.
             return "";
         }
 
@@ -1167,25 +1289,20 @@ void populateSpiObjects()
                 nvidia::software::updater::em_recovery::prop(
                     interfaces, spiObjectInterfaces,
                     nvidia::software::updater::em_recovery::spiUsbRootHub));
-            auto activeGpios = std::vector<std::pair<std::string, bool>>();
-            auto deactiveGpios = std::vector<std::pair<std::string, bool>>();
+            std::vector<MuxGpioConfig> muxGpios;
             for (auto i = 0; i < maxGpios; i++)
             {
                 auto gpioCfgInterface = std::string(spiObjectInterfaces) +
                                         ".Gpio" + std::to_string(i);
                 if (interfaces.contains(gpioCfgInterface))
                 {
-                    auto gpioLine =
-                        getString(interfaces, gpioCfgInterface, "GpioLine");
-                    auto valueStr =
-                        getString(interfaces, gpioCfgInterface, "ActiveValue");
-                    bool value = (valueStr == "high") ? true : false;
-                    activeGpios.push_back(std::make_pair(gpioLine, value));
-
-                    valueStr = getString(interfaces, gpioCfgInterface,
-                                         "DeactiveValue");
-                    value = (valueStr == "high") ? true : false;
-                    deactiveGpios.push_back(std::make_pair(gpioLine, value));
+                    muxGpios.push_back({
+                        getString(interfaces, gpioCfgInterface, "GpioLine"),
+                        getString(interfaces, gpioCfgInterface,
+                                  "ActiveValue") == "high",
+                        getString(interfaces, gpioCfgInterface,
+                                  "DeactiveValue") == "high",
+                    });
                 }
                 else
                 {
@@ -1194,7 +1311,7 @@ void populateSpiObjects()
             }
 
             if (programmer == "linux_spi" &&
-                (usbRootHub.empty() || activeGpios.empty() ||
+                (usbRootHub.empty() || muxGpios.empty() ||
                  !interfaces.at(spiObjectInterfaces).contains("ChipSelect")))
             {
                 lg2::error("Incomplete native SPI configuration for {NAME}",
@@ -1215,7 +1332,7 @@ void populateSpiObjects()
                       chassisName, "OBJ_PATH", objPath);
             spiDevices.push_back(std::make_unique<Spi>(
                 getBus(), objPath, usbPort, chassisName, programmer, type,
-                chipSelect, usbRootHub, activeGpios, deactiveGpios));
+                chipSelect, usbRootHub, std::move(muxGpios)));
             spiDevicePaths.insert(objPath);
         }
     }

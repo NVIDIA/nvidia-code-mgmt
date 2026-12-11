@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES.
+// All rights reserved.
+
+// Production method bodies are inserted by extract_spi_lifecycle.py.
+// Keep assertions enabled even in release test builds.
+#undef NDEBUG
+#include <cassert>
+#include <map>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include <gtest/gtest.h>
+namespace lg2
+{
+template <class... T>
+void error(T&&...)
+{}
+} // namespace lg2
+namespace gpiod
+{
+struct state
+{
+    bool requestFails = false, restoreFails = false, held = false,
+         value = false;
+    int requests = 0, releases = 0;
+};
+std::map<std::string, state> lines;
+struct line_request
+{
+    enum
+    {
+        DIRECTION_OUTPUT
+    };
+    const char* name;
+    int dir;
+    int flags;
+};
+struct line
+{
+    state* pin;
+    explicit operator bool() const
+    {
+        return pin;
+    }
+    void request(line_request, bool value)
+    {
+        if (pin->requestFails)
+            throw std::runtime_error("request");
+        assert(!pin->held);
+        pin->held = true;
+        pin->value = value;
+        ++pin->requests;
+    }
+    void set_value(bool value)
+    {
+        assert(pin->held);
+        if (pin->restoreFails)
+            throw std::runtime_error("restore");
+        pin->value = value;
+    }
+    void release()
+    {
+        assert(pin->held);
+        pin->held = false;
+        ++pin->releases;
+    }
+};
+line find_line(const std::string& name)
+{
+    auto it = lines.find(name);
+    return {it == lines.end() ? nullptr : &it->second};
+}
+} // namespace gpiod
+struct MuxGpioConfig
+{
+    std::string lineName;
+    bool activeValue, inactiveValue;
+};
+struct Spi
+{
+    std::string name = "test";
+    std::vector<MuxGpioConfig> muxGpios;
+    std::vector<std::pair<gpiod::line, bool>> requestedMuxLines;
+    bool setSpiMux();
+    bool resetSpiMux();
+};
+
+@METHODS@
+
+TEST(SpiLifecycle, Mux)
+{
+    auto& a = gpiod::lines["a"];
+    auto& b = gpiod::lines["b"];
+    Spi spi;
+    spi.muxGpios = {{"a", false, true}, {"b", true, false}};
+    assert(spi.setSpiMux());
+    assert(a.held && b.held && !a.value && b.value);
+    assert(spi.resetSpiMux());
+    assert(!a.held && !b.held && a.value && !b.value);
+
+    b.requestFails = true;
+    assert(!spi.setSpiMux());
+    assert(!a.held && !b.held && a.value && a.releases == 2);
+    b.requestFails = false;
+    assert(spi.requestedMuxLines.empty());
+
+    b.restoreFails = true;
+    assert(spi.setSpiMux());
+    assert(!spi.resetSpiMux());
+    assert(!a.held && !b.held && a.value && spi.requestedMuxLines.empty());
+
+    spi.muxGpios[1].lineName = "unknown";
+    const auto previous = a.requests;
+    assert(!spi.setSpiMux());
+    assert(a.requests == previous);
+}

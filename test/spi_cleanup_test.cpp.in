@@ -1,0 +1,233 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES.
+// All rights reserved.
+
+// Production method bodies are inserted by extract_spi_lifecycle.py.
+// Keep assertions enabled even in release test builds.
+#undef NDEBUG
+#include <system_error>
+
+#include <gtest/gtest.h>
+namespace boost
+{
+namespace system = std;
+}
+#include <signal.h>
+#include <unistd.h>
+
+#include <cassert>
+#include <cerrno>
+#include <chrono>
+#include <cstring>
+#include <deque>
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+namespace lg2
+{
+template <class... T>
+void error(T&&...)
+{}
+template <class... T>
+void info(T&&...)
+{}
+inline unsigned warnings = 0;
+template <class... T>
+void warning(T&&...)
+{
+    ++warnings;
+}
+} // namespace lg2
+using Error = boost::system::error_code;
+struct Timer
+{
+    std::function<void(const Error&)> waiter;
+    void expires_after(std::chrono::seconds delay)
+    {
+        assert(delay == std::chrono::seconds(1));
+    }
+    template <class F>
+    void async_wait(F f)
+    {
+        waiter = std::move(f);
+    }
+    void cancel()
+    {
+        waiter = {};
+    }
+    void fire()
+    {
+        auto cb = std::move(waiter);
+        assert(cb);
+        cb({});
+    }
+};
+struct Process
+{
+    inline static Process* targetForSignal = nullptr;
+    bool live = false, stuckAfterSignal = false;
+    int signals = 0;
+    int runningError = 0, terminateError = 0;
+    bool running(Error& ec)
+    {
+        ec = {runningError, boost::system::system_category()};
+        return live && !ec;
+    }
+    int id()
+    {
+        targetForSignal = this;
+        return 123;
+    }
+};
+int testKill(int pid, int signal)
+{
+    assert(pid == 123 && signal == SIGKILL);
+    auto& process = *Process::targetForSignal;
+    ++process.signals;
+    if (process.terminateError)
+    {
+        errno = process.terminateError;
+        return -1;
+    }
+    if (!process.stuckAfterSignal)
+        process.live = false;
+    return 0;
+}
+struct SpiProgress
+{
+    enum class OperationStatus
+    {
+        InProgress,
+        Failed,
+        Completed
+    };
+    OperationStatus state = OperationStatus::InProgress;
+    unsigned percentage = 0;
+    long completed = 0;
+    void status(OperationStatus value)
+    {
+        state = value;
+    }
+    OperationStatus status() const
+    {
+        return state;
+    }
+    void progress(unsigned value)
+    {
+        percentage = value;
+    }
+    void completedTime(long value)
+    {
+        completed = value;
+    }
+};
+using Status = SpiProgress::OperationStatus;
+struct Spi
+{
+    std::shared_ptr<Process> currentProcess = std::make_shared<Process>();
+    std::shared_ptr<Timer> timeoutTimer = std::make_shared<Timer>();
+    std::shared_ptr<Timer> progressTimer = std::make_shared<Timer>();
+    std::unique_ptr<int> hostPowerStateMatch = std::make_unique<int>();
+    bool abortRequested = false, muxHeld = true, portHeld = true;
+    std::chrono::steady_clock::time_point nextStopRetryLog{};
+    std::string name = "test", usbPort = "3-1.4", filePath;
+    std::string dumpFile;
+    std::deque<std::pair<std::string, int>> dumpFiles;
+    SpiProgress progress;
+    SpiProgress* getCurrentProgressObj()
+    {
+        return &progress;
+    }
+    bool resetSpiMux()
+    {
+        assert(!currentProcess && portHeld);
+        muxHeld = false;
+        return true;
+    }
+    void releaseUsb(const std::string&)
+    {
+        assert(!muxHeld);
+        portHeld = false;
+    }
+    void finishSpiOperation(Status opStatus);
+};
+
+@METHODS@
+
+static void assertClean(const Spi& spi, Status result)
+{
+    assert(!spi.currentProcess && !spi.portHeld && !spi.muxHeld);
+    assert(!spi.abortRequested && spi.progress.status() == result);
+    assert(!spi.timeoutTimer && !spi.progressTimer && !spi.hostPowerStateMatch);
+    assert(spi.progress.completed && spi.progress.percentage == 100);
+}
+
+TEST(SpiLifecycle, Cleanup)
+{
+    // The async wait callback has errored; running() observes an already reaped
+    // child.
+    Spi reaped;
+    reaped.currentProcess->runningError = ECHILD;
+    reaped.finishSpiOperation(Status::Failed);
+    assertClean(reaped, Status::Failed);
+
+    // A transient waitpid error keeps ownership but schedules a second attempt.
+    Spi interrupted;
+    const auto warningBaseline = lg2::warnings;
+    interrupted.currentProcess->runningError = EINTR;
+    interrupted.finishSpiOperation(Status::Failed);
+    assert(lg2::warnings == warningBaseline + 1);
+    assert(interrupted.portHeld && interrupted.muxHeld &&
+           !interrupted.progress.completed);
+    assert(interrupted.progress.status() == Status::Failed);
+    auto timer = interrupted.timeoutTimer;
+    timer->fire(); // Still interrupted. Retry remains armed.
+    assert(interrupted.portHeld && interrupted.muxHeld && timer->waiter);
+    assert(lg2::warnings == warningBaseline + 1);
+    interrupted.nextStopRetryLog -= std::chrono::seconds(31);
+    timer->fire();
+    assert(lg2::warnings == warningBaseline + 2);
+    assert(interrupted.portHeld && interrupted.muxHeld && timer->waiter);
+    interrupted.currentProcess->runningError = 0;
+    timer->fire();
+    assertClean(interrupted, Status::Failed);
+
+    Spi cannotTerminate;
+    cannotTerminate.currentProcess->live = true;
+    cannotTerminate.currentProcess->terminateError = EPERM;
+    cannotTerminate.finishSpiOperation(Status::Failed);
+    assert(cannotTerminate.currentProcess->live && cannotTerminate.portHeld);
+    assert(cannotTerminate.muxHeld &&
+           cannotTerminate.progress.status() == Status::Failed);
+    cannotTerminate.currentProcess->terminateError = 0;
+    auto terminateTimer = cannotTerminate.timeoutTimer;
+    terminateTimer->fire(); // Signal delivered; exit is confirmed on retry.
+    assert(cannotTerminate.portHeld && cannotTerminate.muxHeld &&
+           terminateTimer->waiter);
+    terminateTimer->fire();
+    assertClean(cannotTerminate, Status::Failed);
+
+    Spi stuckProbe;
+    stuckProbe.progressTimer
+        .reset(); // Probe has no progress object of its own.
+    stuckProbe.progress.status(Status::Completed);
+    stuckProbe.currentProcess->live = true;
+    stuckProbe.currentProcess->stuckAfterSignal = true;
+    stuckProbe.finishSpiOperation(Status::Failed);
+    assert(stuckProbe.portHeld && stuckProbe.muxHeld);
+    assert(stuckProbe.progress.status() == Status::Completed);
+    auto probeTimer = stuckProbe.timeoutTimer;
+    probeTimer->fire();
+    assert(stuckProbe.currentProcess->signals == 2 && stuckProbe.portHeld);
+    stuckProbe.currentProcess->live = false;
+    probeTimer->fire();
+    assert(!stuckProbe.portHeld && !stuckProbe.muxHeld);
+    assert(stuckProbe.progress.status() == Status::Completed &&
+           !stuckProbe.progress.completed);
+
+    Spi normal;
+    normal.currentProcess.reset(); // Successful async wait callback.
+    normal.finishSpiOperation(Status::Completed);
+    assertClean(normal, Status::Completed);
+}

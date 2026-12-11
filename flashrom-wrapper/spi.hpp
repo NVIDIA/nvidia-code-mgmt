@@ -16,6 +16,7 @@
 #include <xyz/openbmc_project/Software/ApplyTime/server.hpp>
 #include <xyz/openbmc_project/Software/Update/server.hpp>
 
+#include <chrono>
 #include <deque>
 #include <exception>
 #include <filesystem>
@@ -23,6 +24,7 @@
 #include <iostream>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 using ApplyTimeIntf =
@@ -81,6 +83,13 @@ struct ChipTiming
     int writeTimeSeconds;
 };
 
+struct MuxGpioConfig
+{
+    std::string lineName;
+    bool activeValue;
+    bool inactiveValue;
+};
+
 enum class SpiFailureReason
 {
     None,
@@ -102,12 +111,11 @@ class Spi : public SpiIntf
         const std::string& usbPort, const std::string& name,
         const std::string& programmer, const std::string& type,
         const std::string& chipSelect, const std::string& usbRootHub,
-        const std::vector<std::pair<std::string, bool>>& activeGpios,
-        const std::vector<std::pair<std::string, bool>>& deactiveGpios) :
+        std::vector<MuxGpioConfig> muxGpios) :
         SpiIntf(bus, objPath.c_str(), action::emit_interface_added),
         usbPort(usbPort), name(name), programmer(programmer), chip(""),
-        type(type), chipSelect(chipSelect), activeGpios(activeGpios),
-        deactiveGpios(deactiveGpios), usbRootHub(usbRootHub)
+        type(type), chipSelect(chipSelect), muxGpios(std::move(muxGpios)),
+        usbRootHub(usbRootHub)
     {
         if (!getUsbBusNum())
         {
@@ -206,17 +214,19 @@ class Spi : public SpiIntf
      * @brief function to set SPI multiplexer according to the GPIO
      * configuration
      *
-     * @return void
+     * @return bool True if all configured lines were set
      */
-    void setSpiMux();
+    bool setSpiMux();
 
     /**
      * @brief function to reset SPI multiplexer according to the GPIO
      * configuration
      *
-     * @return void
+     * @return bool True if all configured lines were set
      */
-    void resetSpiMux();
+    bool resetSpiMux();
+
+    SpiFailureReason prepareSpiOperation(Operation ops);
 
     /**
      * @brief function to get USB bus number from the USB port string
@@ -264,8 +274,8 @@ class Spi : public SpiIntf
     std::string chip;
     std::string type;
     std::string chipSelect;
-    std::vector<std::pair<std::string, bool>> activeGpios;
-    std::vector<std::pair<std::string, bool>> deactiveGpios;
+    std::vector<MuxGpioConfig> muxGpios;
+    std::vector<std::pair<gpiod::line, bool>> requestedMuxLines;
     std::string usbBusNum;
     std::string usbDevNum;
     std::string usbRootHub;
@@ -279,6 +289,8 @@ class Spi : public SpiIntf
     std::unique_ptr<sdbusplus::bus::match_t> hostPowerStateMatch;
     // Reference to current flashrom process for timeout handling
     std::shared_ptr<boost::process::v2::process> currentProcess;
+    bool abortRequested = false;
+    std::chrono::steady_clock::time_point nextStopRetryLog{};
     int expectedOpTimeSec = 0;
     int currentProgress = 0;
 
