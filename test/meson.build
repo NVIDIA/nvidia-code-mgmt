@@ -1632,6 +1632,17 @@ test(
     workdir: meson.current_source_dir(),
 )
 
+test(
+    'test_native_spi',
+    executable(
+        'test_native_spi',
+        'test_native_spi.cpp',
+        implicit_include_directories: false,
+        include_directories: include_directories('../flashrom-wrapper'),
+        dependencies: [gtest],
+    ),
+)
+
 dbusutils_realbus_exe = executable(
     'test_dbusutils_realbus',
     'test_dbusutils_realbus.cpp',
