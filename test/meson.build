@@ -1002,7 +1002,7 @@ test(
 python3 = find_program('python3')
 # Test the production lifecycle methods with GPIO/process doubles. Keeping
 # extraction at build time prevents the test from carrying a copied algorithm.
-foreach lifecycle : ['mux', 'cleanup', 'probe']
+foreach lifecycle : ['mux', 'cleanup', 'probe', 'shutdown']
     lifecycle_source = custom_target(
         'spi_' + lifecycle + '_test_source',
         input: [

@@ -13,10 +13,12 @@
 #include <unistd.h>
 
 #include <boost/asio/readable_pipe.hpp>
+#include <boost/asio/signal_set.hpp>
 #include <boost/process/v2/process.hpp>
 #include <boost/process/v2/stdio.hpp>
 #include <sdbusplus/exception.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <charconv>
@@ -46,6 +48,7 @@ const std::vector<ChipTiming> Spi::chipTimingMap = {
 std::vector<std::unique_ptr<Spi>> spiDevices;
 std::unordered_set<std::string> spiDevicePaths;
 std::unique_ptr<sdbusplus::bus::match_t> inventoryObjectMatch;
+bool shuttingDown = false;
 
 // Map to track USB port usage (usbPort -> bool)
 std::map<std::string, bool> usbPortInUse;
@@ -638,8 +641,26 @@ bool Spi::getUsbDevNum()
     return true;
 }
 
+bool Spi::hasActiveOperation() const
+{
+    return currentProcess || timeoutTimer || !requestedMuxLines.empty();
+}
+
+void Spi::stopForShutdown()
+{
+    if (hasActiveOperation())
+    {
+        finishSpiOperation(SpiProgress::OperationStatus::Failed);
+    }
+}
+
 SpiFailureReason Spi::startSpiOperation(Operation ops)
 {
+    if (shuttingDown)
+    {
+        return SpiFailureReason::Unavailable;
+    }
+
     // Check if USB port is already in use by another SPI device
     if (isUsbInUse(usbPort))
     {
@@ -1266,6 +1287,11 @@ std::uint64_t getUint64(const InterfaceMap& interfaces,
  */
 void populateSpiObjects()
 {
+    if (shuttingDown)
+    {
+        return;
+    }
+
     auto dbusUtil = nvidia::software::updater::DBUSUtils(getBus());
     const auto managedObjects =
         dbusUtil.getManagedObjects(entityManagerService, inventoryRootPath);
@@ -1369,6 +1395,43 @@ void tryPopulateSpiObjects()
     populateSpiObjects();
 }
 
+// Keep the event loop alive until child exit callbacks and cleanup retries
+// have restored every requested mux. Stopping io_context earlier skips them.
+static void waitForSpiShutdown(boost::asio::steady_timer& timer)
+{
+    if (std::ranges::none_of(spiDevices, [](const auto& spi) {
+            return spi->hasActiveOperation();
+        }))
+    {
+        lg2::info("SPI shutdown cleanup complete");
+        getAsioConnection()->get_io_context().stop();
+        return;
+    }
+    timer.expires_after(std::chrono::milliseconds(100));
+    timer.async_wait([&timer](const boost::system::error_code& ec) {
+        if (!ec)
+        {
+            waitForSpiShutdown(timer);
+        }
+    });
+}
+
+static void beginSpiShutdown(boost::asio::steady_timer& timer)
+{
+    if (shuttingDown)
+    {
+        return;
+    }
+    shuttingDown = true;
+    inventoryObjectMatch.reset();
+    lg2::info("Stopping flashrom-wrapper; waiting for active SPI cleanup");
+    for (const auto& spi : spiDevices)
+    {
+        spi->stopForShutdown();
+    }
+    waitForSpiShutdown(timer);
+}
+
 /**
  * @brief main function to start the flashrom-wrapper service
  *
@@ -1391,6 +1454,19 @@ int main()
             lg2::error("Failed to initialize dump folder");
             return EXIT_FAILURE;
         }
+
+        boost::asio::steady_timer shutdownTimer(conn->get_io_context());
+        boost::asio::signal_set signals(conn->get_io_context(), SIGTERM,
+                                        SIGINT);
+        signals.async_wait(
+            [&shutdownTimer](const boost::system::error_code& ec, int signal) {
+                if (!ec)
+                {
+                    lg2::info("Received signal {SIGNAL}; starting SPI shutdown",
+                              "SIGNAL", signal);
+                    beginSpiShutdown(shutdownTimer);
+                }
+            });
 
         tryPopulateSpiObjects();
         conn->get_io_context().run();

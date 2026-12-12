@@ -1,0 +1,300 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES.
+// All rights reserved.
+
+// Production method bodies are inserted by extract_spi_lifecycle.py.
+// Keep assertions enabled even in release test builds.
+#undef NDEBUG
+#include <algorithm>
+#include <system_error>
+
+#include <gtest/gtest.h>
+namespace boost
+{
+namespace system = std;
+}
+#include <signal.h>
+#include <unistd.h>
+
+#include <cassert>
+#include <cerrno>
+#include <chrono>
+#include <cstring>
+#include <deque>
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+namespace lg2
+{
+template <class... T>
+void error(T&&...)
+{}
+template <class... T>
+void info(T&&...)
+{}
+inline unsigned warnings = 0;
+template <class... T>
+void warning(T&&...)
+{
+    ++warnings;
+}
+} // namespace lg2
+using Error = boost::system::error_code;
+struct Timer
+{
+    std::function<void(const Error&)> waiter;
+    template <class Rep, class Period>
+    void expires_after(std::chrono::duration<Rep, Period> delay)
+    {
+        assert(delay == std::chrono::seconds(1) ||
+               delay == std::chrono::milliseconds(100));
+    }
+    template <class F>
+    void async_wait(F f)
+    {
+        waiter = std::move(f);
+    }
+    void cancel()
+    {
+        waiter = {};
+    }
+    void fire()
+    {
+        auto cb = std::move(waiter);
+        assert(cb);
+        cb({});
+    }
+};
+struct Process
+{
+    inline static Process* targetForSignal = nullptr;
+    bool live = false, stuckAfterSignal = false;
+    int signals = 0;
+    int runningError = 0, terminateError = 0;
+    bool running(Error& ec)
+    {
+        ec = {runningError, boost::system::system_category()};
+        return live && !ec;
+    }
+    int id()
+    {
+        targetForSignal = this;
+        return 123;
+    }
+};
+int testKill(int pid, int signal)
+{
+    assert(pid == 123 && signal == SIGKILL);
+    auto& process = *Process::targetForSignal;
+    ++process.signals;
+    if (process.terminateError)
+    {
+        errno = process.terminateError;
+        return -1;
+    }
+    if (!process.stuckAfterSignal)
+        process.live = false;
+    return 0;
+}
+struct SpiProgress
+{
+    enum class OperationStatus
+    {
+        InProgress,
+        Failed,
+        Completed
+    };
+    OperationStatus state = OperationStatus::InProgress;
+    unsigned percentage = 0;
+    long completed = 0;
+    void status(OperationStatus value)
+    {
+        state = value;
+    }
+    OperationStatus status() const
+    {
+        return state;
+    }
+    void progress(unsigned value)
+    {
+        percentage = value;
+    }
+    void completedTime(long value)
+    {
+        completed = value;
+    }
+};
+using Status = SpiProgress::OperationStatus;
+struct Spi
+{
+    std::shared_ptr<Process> currentProcess = std::make_shared<Process>();
+    std::shared_ptr<Timer> timeoutTimer = std::make_shared<Timer>();
+    std::shared_ptr<Timer> progressTimer = std::make_shared<Timer>();
+    std::unique_ptr<int> hostPowerStateMatch = std::make_unique<int>();
+    bool abortRequested = false, muxHeld = true, portHeld = true;
+    std::chrono::steady_clock::time_point nextStopRetryLog{};
+    std::string name = "test", usbPort = "3-1.4", filePath;
+    std::string dumpFile;
+    std::deque<std::pair<std::string, int>> dumpFiles;
+    std::vector<int> requestedMuxLines{1};
+    SpiProgress progress;
+    SpiProgress* getCurrentProgressObj()
+    {
+        return &progress;
+    }
+    bool resetSpiMux()
+    {
+        assert(!currentProcess && portHeld);
+        muxHeld = false;
+        requestedMuxLines.clear();
+        return true;
+    }
+    void releaseUsb(const std::string&)
+    {
+        assert(!muxHeld);
+        portHeld = false;
+    }
+    void finishSpiOperation(Status opStatus);
+    bool hasActiveOperation() const;
+    void stopForShutdown();
+};
+
+namespace boost::asio
+{
+using steady_timer = Timer;
+}
+struct Context
+{
+    bool stopped = false;
+    void stop()
+    {
+        stopped = true;
+    }
+};
+struct Connection
+{
+    Context context;
+    Context& get_io_context()
+    {
+        return context;
+    }
+};
+Connection* getAsioConnection()
+{
+    static Connection connection;
+    return &connection;
+}
+std::vector<std::unique_ptr<Spi>> spiDevices;
+std::unique_ptr<int> inventoryObjectMatch;
+bool shuttingDown = false;
+
+@METHODS@
+
+class SpiShutdown : public testing::Test
+{
+  protected:
+    void SetUp() override
+    {
+        spiDevices.clear();
+        inventoryObjectMatch = std::make_unique<int>();
+        shuttingDown = false;
+        getAsioConnection()->context.stopped = false;
+    }
+    void TearDown() override
+    {
+        spiDevices.clear();
+    }
+
+    Spi& idleSpi()
+    {
+        auto spi = std::make_unique<Spi>();
+        spi->currentProcess.reset();
+        spi->timeoutTimer.reset();
+        spi->progressTimer.reset();
+        spi->requestedMuxLines.clear();
+        spi->muxHeld = spi->portHeld = false;
+        auto& result = *spi;
+        spiDevices.push_back(std::move(spi));
+        return result;
+    }
+};
+
+TEST_F(SpiShutdown, IdleObjectsAreNotTouched)
+{
+    auto& idle = idleSpi();
+    idle.progress.status(Status::Completed);
+    Timer timer;
+    beginSpiShutdown(timer);
+    EXPECT_TRUE(shuttingDown);
+    EXPECT_FALSE(inventoryObjectMatch);
+    EXPECT_TRUE(getAsioConnection()->context.stopped);
+    EXPECT_EQ(idle.progress.status(), Status::Completed);
+    EXPECT_EQ(idle.progress.completed, 0);
+    EXPECT_FALSE(timer.waiter);
+}
+
+TEST_F(SpiShutdown, WaitsForEveryChildBeforeExiting)
+{
+    idleSpi();
+    for (int i = 0; i < 2; ++i)
+    {
+        auto spi = std::make_unique<Spi>();
+        spi->currentProcess->live = true;
+        spi->currentProcess->stuckAfterSignal = true;
+        spiDevices.push_back(std::move(spi));
+    }
+    Timer shutdownTimer;
+    beginSpiShutdown(shutdownTimer);
+    EXPECT_FALSE(getAsioConnection()->context.stopped);
+    EXPECT_TRUE(shutdownTimer.waiter);
+    for (std::size_t i = 1; i < spiDevices.size(); ++i)
+    {
+        EXPECT_TRUE(spiDevices[i]->muxHeld);
+        EXPECT_TRUE(spiDevices[i]->portHeld);
+        EXPECT_EQ(spiDevices[i]->currentProcess->signals, 1);
+    }
+    beginSpiShutdown(shutdownTimer); // Repeated stop requests are harmless.
+    EXPECT_EQ(spiDevices[1]->currentProcess->signals, 1);
+
+    auto cleanup = spiDevices[1]->timeoutTimer;
+    spiDevices[1]->currentProcess->live = false;
+    cleanup->fire();
+    EXPECT_FALSE(spiDevices[1]->hasActiveOperation());
+    shutdownTimer.fire();
+    EXPECT_FALSE(getAsioConnection()->context.stopped);
+    EXPECT_TRUE(spiDevices[2]->muxHeld);
+    EXPECT_TRUE(spiDevices[2]->portHeld);
+
+    cleanup = spiDevices[2]->timeoutTimer;
+    spiDevices[2]->currentProcess->live = false;
+    cleanup->fire();
+    shutdownTimer.fire();
+    EXPECT_TRUE(getAsioConnection()->context.stopped);
+    EXPECT_FALSE(spiDevices[2]->hasActiveOperation());
+    EXPECT_FALSE(spiDevices[2]->muxHeld);
+    EXPECT_FALSE(spiDevices[2]->portHeld);
+}
+
+TEST_F(SpiShutdown, DrainsExistingProbeCleanupRetry)
+{
+    auto spi = std::make_unique<Spi>();
+    spi->progressTimer.reset();
+    spi->progress.status(Status::Completed);
+    spi->currentProcess->runningError = EINTR;
+    spi->finishSpiOperation(Status::Failed);
+    EXPECT_TRUE(spi->hasActiveOperation());
+    auto& probe = *spi;
+    spiDevices.push_back(std::move(spi));
+    Timer shutdownTimer;
+    beginSpiShutdown(shutdownTimer);
+    EXPECT_FALSE(getAsioConnection()->context.stopped);
+    EXPECT_EQ(probe.progress.status(), Status::Completed);
+    auto cleanup = probe.timeoutTimer;
+    probe.currentProcess->runningError = ECHILD;
+    cleanup->fire();
+    shutdownTimer.fire();
+    EXPECT_TRUE(getAsioConnection()->context.stopped);
+    EXPECT_FALSE(probe.hasActiveOperation());
+    EXPECT_EQ(probe.progress.status(), Status::Completed);
+}

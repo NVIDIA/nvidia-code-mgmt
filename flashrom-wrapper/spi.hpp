@@ -124,6 +124,10 @@ class Spi : public SpiIntf
     }
     ~Spi() = default;
 
+    // Shutdown drains only this object's active child and owned mux requests.
+    bool hasActiveOperation() const;
+    void stopForShutdown();
+
     /**
      * @brief D-Bus method to erase SPI flash memory
      *

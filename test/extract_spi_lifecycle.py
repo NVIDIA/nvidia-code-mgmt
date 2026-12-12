@@ -14,6 +14,10 @@ import sys
 kind, source_path, template_path, output_path = sys.argv[1:]
 source = pathlib.Path(source_path).read_text()
 bounds = {
+    "shutdown": (
+        "bool Spi::hasActiveOperation()",
+        "SpiFailureReason Spi::startSpiOperation(",
+    ),
     "mux": ("bool Spi::setSpiMux()", "bool Spi::checkDumpFiles()"),
     "cleanup": ("void Spi::finishSpiOperation(", "bool Spi::setSpiMux()"),
     "probe": (
@@ -23,7 +27,12 @@ bounds = {
 }
 start, end = bounds[kind]
 body = source[source.index(start) : source.index(end, source.index(start))]
-if kind == "cleanup":
+if kind == "shutdown":
+    begin = source.index("void Spi::finishSpiOperation(")
+    body += source[begin : source.index("bool Spi::setSpiMux()", begin)]
+    begin = source.index("static void waitForSpiShutdown(")
+    body += source[begin : source.index("/**\n * @brief main function", begin)]
+if kind in {"cleanup", "shutdown"}:
     body = body.replace("::kill(", "testKill(")
 if kind == "probe":
     deadline = "std::chrono::seconds(10)"
