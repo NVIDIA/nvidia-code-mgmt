@@ -37,6 +37,10 @@ class BinaryInstaller : public DotInstaller
     {}
 
   protected:
+    asio::awaitable<void> doPreInstallCheck() override
+    {
+        co_return; // no CAK checkpoint on this path
+    }
     asio::awaitable<void> doInstall(const json& payload) override;
 
   private:

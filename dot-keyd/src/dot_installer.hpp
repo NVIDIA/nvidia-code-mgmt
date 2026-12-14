@@ -88,6 +88,19 @@ class L1ResetFailedException : public std::runtime_error
 };
 
 /**
+ * Thrown by waitForCakInit() when DOTCAKInitialization does not reach the
+ * expected state before the deadline. The pre-install check treats this,
+ * and only this, as "device not ready yet" and proceeds.
+ */
+class CakInitTimeoutException : public std::runtime_error
+{
+  public:
+    explicit CakInitTimeoutException(const std::string& msg) :
+        std::runtime_error(msg)
+    {}
+};
+
+/**
  * Base class for CAK installers.  Implements the Template Method pattern:
  * run() defines the invariant skeleton (load → install → L1 reset → verify)
  * while subclasses supply the flow-specific steps via small virtual methods
@@ -109,21 +122,27 @@ class DotInstaller
     Config config_;
     std::shared_ptr<sdbusplus::asio::connection> bus_;
 
+    // Subclasses provide transport-specific CAK init state; base class owns
+    // the skip/pre-install logic uniformly.  Returns "" if unavailable.
+    virtual asio::awaitable<std::string> getCakInitState()
+    {
+        co_return "";
+    }
+
+    virtual asio::awaitable<bool> shouldSkip();
+    virtual asio::awaitable<void> doPreInstallCheck();
+
     // Override points — keep these small; do the work in private methods.
-    virtual asio::awaitable<bool> shouldSkip()
-    {
-        co_return false;
-    }
-    virtual asio::awaitable<void> doPreInstallCheck()
-    {
-        co_return;
-    }
     virtual asio::awaitable<void> doInstall(const json& payload) = 0;
     virtual asio::awaitable<void> doVerify()
     {
         co_return;
     }
     virtual asio::awaitable<void> doL1Reset();
+
+    // Shared helpers available to all subclasses.
+    asio::awaitable<void> waitForCakInit(const std::string& expected,
+                                         int timeoutMs);
 
     // Retry loop for install operations.  fn(attempt) must return
     // awaitable<void>.
