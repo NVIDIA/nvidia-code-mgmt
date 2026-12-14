@@ -4,19 +4,6 @@ gtest_nomain = dependency('gtest', main: false, disabler: true, required: false)
 gmock = dependency('gmock', disabler: true, required: false)
 
 test_headers = include_directories('.')
-test_compile_args = [
-    '-fno-inline',
-    '-fno-inline-functions',
-    '-fno-jump-tables',
-]
-# gcc-only options; clang rejects them
-if meson.get_compiler('cpp').get_id() == 'gcc'
-    test_compile_args += [
-        '-fno-inline-small-functions',
-        '-fno-default-inline',
-        '-fno-tree-switch-conversion',
-    ]
-endif
 
 source_files = [
     '../debug_token/update_debug_token.cpp',

@@ -18,6 +18,27 @@ subdir('services')
 
 cpp = meson.get_compiler('cpp')
 
+test_compile_args = [
+    '-fno-inline',
+    '-fno-inline-functions',
+    '-fno-jump-tables',
+]
+# Clang rejects these GCC-specific options.
+if cpp.get_id() == 'gcc'
+    test_compile_args += [
+        '-fno-inline-small-functions',
+        '-fno-default-inline',
+        '-fno-tree-switch-conversion',
+    ]
+endif
+
+# Keep branch IDs consistent when gcovr merges shared inline code from
+# test and application targets. Other builds keep these flags test-only.
+if get_option('b_coverage')
+    add_project_arguments(test_compile_args, language: 'cpp')
+    test_compile_args = []
+endif
+
 # clang with warning_level=3 and werror flags code that builds clean with gcc
 if cpp.get_id() == 'clang'
     add_project_arguments(
