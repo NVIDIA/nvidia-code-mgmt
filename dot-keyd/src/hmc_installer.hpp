@@ -39,15 +39,12 @@ class HmcInstaller : public DotInstaller
     {}
 
   protected:
-    asio::awaitable<bool> shouldSkip() override;
-    asio::awaitable<void> doPreInstallCheck() override;
+    asio::awaitable<std::string> getCakInitState() override;
     asio::awaitable<void> doInstall(const json& payload) override;
     asio::awaitable<void> doVerify() override;
     asio::awaitable<void> doL1Reset() override;
 
   private:
-    asio::awaitable<std::string> getCakInitState();
-    asio::awaitable<void> waitForCakInit(const std::string& expected);
     asio::awaitable<bool> l1ResetTookEffect(const std::string& before);
     asio::awaitable<bool> logSbiosFmcRecoveryStatus();
     asio::awaitable<void>

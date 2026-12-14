@@ -17,13 +17,16 @@
 
 #include "hmc_installer.hpp"
 
+#include <boost/asio/error.hpp>
 #include <boost/beast/core.hpp>
 #include <boost/beast/http.hpp>
+#include <boost/system/system_error.hpp>
 #include <nlohmann/json.hpp>
 #include <phosphor-logging/lg2.hpp>
 
 #include <array>
 #include <chrono>
+#include <exception>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -38,41 +41,6 @@ namespace http = beast::http;
 // ---------------------------------------------------------------------------
 // Virtual override methods — small, delegate to private helpers
 // ---------------------------------------------------------------------------
-
-/** Returns true if CAK is already installed (DOTCAKInitialization=Complete). */
-asio::awaitable<bool> HmcInstaller::shouldSkip()
-{
-    std::string state = co_await getCakInitState();
-    bool skip = (state == "Complete");
-    lg2::info("shouldSkip: DOTCAKInitialization={STATE} — {DECISION}", "STATE",
-              state.empty() ? "<unavailable>" : state, "DECISION",
-              skip ? "skipping (already complete)" : "proceeding with install");
-    co_return skip;
-}
-
-/** Waits for DOTCAKInitialization=Waiting before proceeding, then delays 1s. */
-asio::awaitable<void> HmcInstaller::doPreInstallCheck()
-{
-    lg2::info("Pre-install check: waiting for DOTCAKInitialization=Waiting");
-    try
-    {
-        co_await waitForCakInit("Waiting");
-        lg2::info("Pre-install check passed");
-    }
-    catch (const CakInstallDeclinedException&)
-    {
-        throw;
-    }
-    catch (const std::exception& ex)
-    {
-        lg2::warning("Pre-install check failed: {ERROR}. Proceeding anyway.",
-                     "ERROR", ex.what());
-    }
-
-    asio::steady_timer timer(co_await asio::this_coro::executor);
-    timer.expires_after(std::chrono::seconds(1));
-    co_await timer.async_wait(asio::use_awaitable);
-}
 
 /** Sends the CAK payload to all install paths via Redfish, with retries. */
 asio::awaitable<void> HmcInstaller::doInstall(const json& payload)
@@ -97,11 +65,13 @@ asio::awaitable<void> HmcInstaller::doVerify()
     bool failed = false;
     try
     {
-        co_await waitForCakInit("Complete");
+        co_await waitForCakInit("Complete", config_.timeouts.installMs);
         lg2::info("Post-install verification passed");
     }
-    catch (const std::exception& ex)
+    catch (const CakInitTimeoutException& ex)
     {
+        // Only a real timeout is diagnosed below. Cancellation and
+        // unexpected failures propagate to the caller unchanged.
         lg2::error("Post-install verification failed after {TIMEOUT}s: {ERROR}",
                    "TIMEOUT", timeoutSecs, "ERROR", ex.what());
         failed = true;
@@ -120,12 +90,40 @@ asio::awaitable<void> HmcInstaller::doVerify()
     }
 }
 
+namespace
+{
+
+/** Call from a catch handler around an HMC read. Returns for the failures a
+ *  read can be expected to hit (transport error, HTTP error status, malformed
+ *  response) so that the caller can treat the value as unavailable. Rethrows
+ *  cancellation and anything else. */
+void rethrowUnlessHmcReadFailure(const std::exception& ex)
+{
+    if (const auto* sysErr =
+            dynamic_cast<const boost::system::system_error*>(&ex))
+    {
+        if (sysErr->code() == asio::error::operation_aborted)
+        {
+            throw;
+        }
+        return;
+    }
+    if (dynamic_cast<const std::runtime_error*>(&ex) != nullptr ||
+        dynamic_cast<const json::exception*>(&ex) != nullptr)
+    {
+        return;
+    }
+    throw;
+}
+
+} // namespace
+
 // ---------------------------------------------------------------------------
 // CAK initialization state
 // ---------------------------------------------------------------------------
 
-/** Fetches DOTCAKInitialization from the HMC Redfish endpoint; returns "" on
- *  any error. */
+/** Fetches DOTCAKInitialization from the HMC Redfish endpoint; returns "" if
+ *  the read fails. */
 asio::awaitable<std::string> HmcInstaller::getCakInitState()
 {
     if (!config_.hmc)
@@ -141,75 +139,9 @@ asio::awaitable<std::string> HmcInstaller::getCakInitState()
     }
     catch (const std::exception& ex)
     {
+        rethrowUnlessHmcReadFailure(ex);
         lg2::debug("getCakInitState failed: {ERROR}", "ERROR", ex.what());
         co_return "";
-    }
-}
-
-// ---------------------------------------------------------------------------
-// State polling
-// ---------------------------------------------------------------------------
-
-/** Polls DOTCAKInitialization until the expected state is reached or the
- *  configured timeout expires.  expected="Waiting" for pre-install,
- *  expected="Complete" for post-install. */
-asio::awaitable<void> HmcInstaller::waitForCakInit(const std::string& expected)
-{
-    bool isPreInstall = (expected == "Waiting");
-
-    auto executor = co_await asio::this_coro::executor;
-    auto startTime = std::chrono::steady_clock::now();
-    auto deadline =
-        startTime + std::chrono::milliseconds(config_.timeouts.installMs);
-    asio::steady_timer timer(executor);
-    int unavailableCount = 0;
-
-    while (true)
-    {
-        auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-                           std::chrono::steady_clock::now() - startTime)
-                           .count();
-
-        std::string state = co_await getCakInitState();
-
-        if (!state.empty())
-        {
-            unavailableCount = 0;
-            lg2::info("DOTCAKInitialization={STATE} (elapsed={ELAPSED}ms, "
-                      "expecting={EXPECTED})",
-                      "STATE", state, "ELAPSED", elapsed, "EXPECTED", expected);
-
-            if (state == expected)
-            {
-                lg2::info("DOTCAKInitialization={STATE} reached in {ELAPSED}ms",
-                          "STATE", state, "ELAPSED", elapsed);
-                co_return;
-            }
-
-            if (isPreInstall && state == "Complete")
-            {
-                throw CakInstallDeclinedException(
-                    "DOTCAKInitialization=Complete before install — "
-                    "CAK already installed");
-            }
-        }
-        else
-        {
-            ++unavailableCount;
-            lg2::info("DOTCAKInitialization unavailable, will retry "
-                      "(attempt={COUNT}, elapsed={ELAPSED}ms)",
-                      "COUNT", unavailableCount, "ELAPSED", elapsed);
-        }
-
-        if (std::chrono::steady_clock::now() >= deadline)
-        {
-            throw std::runtime_error("DOTCAKInitialization did not reach " +
-                                     expected +
-                                     " within timeout. Current state: " +
-                                     (state.empty() ? "<unavailable>" : state));
-        }
-        timer.expires_after(std::chrono::milliseconds(200));
-        co_await timer.async_wait(asio::use_awaitable);
     }
 }
 
@@ -374,6 +306,7 @@ asio::awaitable<bool> HmcInstaller::logSbiosFmcRecoveryStatus()
         }
         catch (const std::exception& ex)
         {
+            rethrowUnlessHmcReadFailure(ex);
             lg2::warning(
                 "Could not read SBIOS FMC recovery status for {ID}: {ERROR}",
                 "ID", fmcId, "ERROR", ex.what());
