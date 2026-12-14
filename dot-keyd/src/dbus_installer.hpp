@@ -36,8 +36,7 @@ class DbusInstaller : public DotInstaller
     {}
 
   protected:
-    asio::awaitable<bool> shouldSkip() override;
-    asio::awaitable<void> doPreInstallCheck() override;
+    asio::awaitable<std::string> getCakInitState() override;
     asio::awaitable<void> doInstall(const json& payload) override;
     asio::awaitable<void> doVerify() override;
     asio::awaitable<void> doL1Reset() override;
@@ -46,8 +45,6 @@ class DbusInstaller : public DotInstaller
     asio::awaitable<void> install(const json& payload,
                                   std::set<std::string>& donePaths);
     asio::awaitable<std::string> pollAsyncStatus(const std::string& asyncPath);
-    asio::awaitable<void> waitForCakComplete();
-    asio::awaitable<std::string> readCakInitState();
     asio::awaitable<bool> l1ResetTookEffect(const std::string& before);
     asio::awaitable<bool> logSbiosFmcRecoveryStatus();
     static std::string toDbusAuthScheme(const std::string& scheme);

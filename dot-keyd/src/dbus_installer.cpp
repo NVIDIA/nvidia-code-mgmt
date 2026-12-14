@@ -73,85 +73,6 @@ asio::awaitable<T> getPropertyAwaitable(sdbusplus::asio::connection& bus,
 // Virtual override methods — small, delegate to private helpers
 // ---------------------------------------------------------------------------
 
-asio::awaitable<bool> DbusInstaller::shouldSkip()
-{
-    try
-    {
-        std::string state = co_await readCakInitState();
-        if (state == "Complete")
-        {
-            lg2::info("DOTCAKInitialization=Complete — CAK already installed, "
-                      "skipping");
-            co_return true;
-        }
-        lg2::info("DOTCAKInitialization={STATE} — proceeding with installation",
-                  "STATE", state);
-    }
-    catch (const boost::system::system_error& ex)
-    {
-        if (ex.code() == asio::error::operation_aborted)
-            throw;
-        lg2::info("Could not read DOTCAKInitialization ({ERROR}), proceeding "
-                  "with installation",
-                  "ERROR", ex.what());
-    }
-    catch (const std::exception& ex)
-    {
-        lg2::info("Could not read DOTCAKInitialization ({ERROR}), proceeding "
-                  "with installation",
-                  "ERROR", ex.what());
-    }
-    co_return false;
-}
-
-asio::awaitable<void> DbusInstaller::doPreInstallCheck()
-{
-    auto executor = co_await asio::this_coro::executor;
-    int timeoutMs = config_.timeouts.dotCakInitMs;
-    auto deadline =
-        std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
-
-    lg2::info("Pre-install check: waiting for DOTCAKInitialization=Waiting "
-              "(timeout {TIMEOUT}ms)",
-              "TIMEOUT", timeoutMs);
-
-    asio::steady_timer timer(executor);
-    while (true)
-    {
-        try
-        {
-            std::string state = co_await readCakInitState();
-            if (state != "EarlyBoot")
-            {
-                lg2::info(
-                    "Pre-install check passed: DOTCAKInitialization={STATE}",
-                    "STATE", state);
-                co_return;
-            }
-            lg2::debug("DOTCAKInitialization=EarlyBoot, waiting...");
-        }
-        catch (const boost::system::system_error& ex)
-        {
-            if (ex.code() == asio::error::operation_aborted)
-                throw;
-            lg2::debug("Could not read DOTCAKInitialization: {ERROR}", "ERROR",
-                       ex.what());
-        }
-
-        if (std::chrono::steady_clock::now() >= deadline)
-        {
-            lg2::warning("Pre-install check timed out after {TIMEOUT}ms, "
-                         "proceeding anyway",
-                         "TIMEOUT", timeoutMs);
-            co_return;
-        }
-
-        timer.expires_after(
-            std::chrono::milliseconds(kDbusAsyncPollIntervalMs));
-        co_await timer.async_wait(asio::use_awaitable);
-    }
-}
-
 asio::awaitable<void> DbusInstaller::doInstall(const json& payload)
 {
     std::set<std::string> donePaths;
@@ -162,9 +83,36 @@ asio::awaitable<void> DbusInstaller::doInstall(const json& payload)
 
 asio::awaitable<void> DbusInstaller::doVerify()
 {
-    lg2::info("Verifying DOT state after L1 reset via D-Bus");
-    co_await waitForCakComplete();
-    lg2::info("DOT state verification succeeded");
+    int timeoutSecs = config_.timeouts.installMs / 1000;
+    lg2::info("Post-install verification: waiting for DOTCAKInitialization="
+              "Complete via D-Bus (timeout={TIMEOUT}s)",
+              "TIMEOUT", timeoutSecs);
+    bool failed = false;
+    try
+    {
+        co_await waitForCakInit("Complete", config_.timeouts.installMs);
+        lg2::info("Post-install verification passed");
+    }
+    catch (const CakInitTimeoutException& ex)
+    {
+        // Only a real timeout is diagnosed below. Cancellation and
+        // unexpected failures propagate to the caller unchanged.
+        lg2::error("Post-install verification failed after {TIMEOUT}s: {ERROR}",
+                   "TIMEOUT", timeoutSecs, "ERROR", ex.what());
+        failed = true;
+    }
+    if (failed)
+    {
+        if (co_await logSbiosFmcRecoveryStatus())
+            throw CpuInRecoveryException(
+                "CPUs are in firmware recovery — the installed CAK "
+                "does not match the key used to sign SBIOS");
+        throw std::runtime_error(
+            "CAK verification failed: system failed to boot within " +
+            std::to_string(timeoutSecs) +
+            " seconds after CAK installation. Make sure correct CAK is "
+            "being used.");
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -293,88 +241,7 @@ asio::awaitable<std::string>
     }
 }
 
-// ---------------------------------------------------------------------------
-// Post-install verification
-// ---------------------------------------------------------------------------
-
-asio::awaitable<void> DbusInstaller::waitForCakComplete()
-{
-    auto executor = co_await asio::this_coro::executor;
-    int timeoutMs = config_.timeouts.installMs;
-    auto deadline =
-        std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
-
-    lg2::info("Waiting for DOTCAKInitialization=Complete (timeout {TIMEOUT}ms)",
-              "TIMEOUT", timeoutMs);
-
-    asio::steady_timer timer(executor);
-    while (true)
-    {
-        std::optional<std::string> pendingError;
-        try
-        {
-            std::string state = co_await readCakInitState();
-            lg2::debug("DOTCAKInitialization state: {STATE}", "STATE", state);
-
-            if (state == "Complete")
-            {
-                lg2::info(
-                    "DOTCAKInitialization=Complete — CAK installation verified");
-                co_return;
-            }
-            if (std::chrono::steady_clock::now() >= deadline)
-            {
-                if (co_await logSbiosFmcRecoveryStatus())
-                    throw CpuInRecoveryException(
-                        "CPUs are in firmware recovery — the installed CAK "
-                        "does not match the key used to sign SBIOS");
-                throw std::runtime_error(
-                    "CAK verification failed: DOTCAKInitialization did not "
-                    "reach Complete within " +
-                    std::to_string(timeoutMs / 1000) +
-                    " seconds after L1 reset. Current state: " + state +
-                    ". Make sure the correct CAK is being used.");
-            }
-            lg2::info("DOTCAKInitialization not yet Complete (state={STATE}), "
-                      "retrying...",
-                      "STATE", state);
-        }
-        catch (const boost::system::system_error& ex)
-        {
-            // Must come before std::runtime_error: system_error derives from it
-            if (ex.code() == asio::error::operation_aborted)
-                throw;
-            if (std::chrono::steady_clock::now() >= deadline)
-            {
-                pendingError = "CAK verification failed: could not read "
-                               "DOTCAKInitialization within " +
-                               std::to_string(timeoutMs / 1000) +
-                               " seconds: " + ex.what();
-            }
-            else
-            {
-                lg2::debug("Failed to read DOTCAKInitialization: {ERROR}",
-                           "ERROR", ex.what());
-            }
-        }
-        catch (const std::runtime_error&)
-        {
-            throw;
-        }
-        if (pendingError)
-        {
-            if (co_await logSbiosFmcRecoveryStatus())
-                throw CpuInRecoveryException(
-                    "CPUs are in firmware recovery — the installed CAK "
-                    "does not match the key used to sign SBIOS");
-            throw std::runtime_error(*pendingError);
-        }
-        timer.expires_after(std::chrono::seconds(1));
-        co_await timer.async_wait(asio::use_awaitable);
-    }
-}
-
-asio::awaitable<std::string> DbusInstaller::readCakInitState()
+asio::awaitable<std::string> DbusInstaller::getCakInitState()
 {
     co_return co_await getPropertyAwaitable<std::string>(
         *bus_, kBootRawService, kBootCakPath, kBootProgressIntf,
@@ -430,8 +297,10 @@ asio::awaitable<bool> DbusInstaller::logSbiosFmcRecoveryStatus()
                 inRecovery = true;
             }
         }
-        catch (const std::exception& ex)
+        catch (const boost::system::system_error& ex)
         {
+            if (ex.code() == asio::error::operation_aborted)
+                throw;
             lg2::warning(
                 "Could not read SBIOS FMC recovery status for {ID}: {ERROR}",
                 "ID", swId, "ERROR", ex.what());
@@ -490,7 +359,7 @@ asio::awaitable<void> DbusInstaller::doL1Reset()
     std::string before = "Waiting";
     try
     {
-        std::string state = co_await readCakInitState();
+        std::string state = co_await getCakInitState();
         if (!state.empty())
         {
             before = state;
@@ -590,7 +459,7 @@ asio::awaitable<bool>
         std::string state;
         try
         {
-            state = co_await readCakInitState();
+            state = co_await getCakInitState();
         }
         catch (const std::exception& ex)
         {
