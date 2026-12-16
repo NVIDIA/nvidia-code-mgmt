@@ -164,3 +164,12 @@ test(
     ),
     workdir: meson.current_source_dir(),
 )
+
+test(
+    'dot-readiness',
+    executable(
+        'dot-readiness-test',
+        'dot_readiness_test.cpp',
+        dependencies: [gtest, dependency('boost'), nlohmann_json],
+    ),
+)

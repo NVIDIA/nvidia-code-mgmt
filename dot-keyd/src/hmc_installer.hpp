@@ -41,6 +41,7 @@ class HmcInstaller : public DotInstaller
   protected:
     asio::awaitable<bool> shouldSkip() override;
     asio::awaitable<void> doPreInstallCheck() override;
+    asio::awaitable<void> waitForDotReady() override;
     asio::awaitable<void> doInstall(const json& payload) override;
     asio::awaitable<void> doVerify() override;
     asio::awaitable<void> doL1Reset() override;
@@ -53,9 +54,10 @@ class HmcInstaller : public DotInstaller
     asio::awaitable<void>
         sendToRemainingPaths(const std::string& payloadStr,
                              std::set<std::string>& donePaths);
-    asio::awaitable<std::string> httpRequest(boost::beast::http::verb method,
-                                             const std::string& path,
-                                             const std::string& body);
+    asio::awaitable<std::string> httpRequest(
+        boost::beast::http::verb method, const std::string& path,
+        const std::string& body,
+        dot::Clock::time_point deadline = dot::Clock::time_point::max());
 
     static std::string base64Encode(const std::string& input);
     std::pair<std::string, std::string> parseHost() const;

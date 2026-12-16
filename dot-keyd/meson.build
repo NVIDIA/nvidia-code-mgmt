@@ -32,6 +32,9 @@ executable(
     cak_baked_key_hdr,
     include_directories: include_directories('.'),
     dependencies: deps,
+    cpp_args: [
+        '-DDOT_KEYD_EM_TARGETS=' + get_option('DOT_KEYD_EM_TARGETS').enabled().to_string(),
+    ],
     override_options: ['cpp_std=c++23'],
     install: true,
 )

@@ -33,12 +33,12 @@
 // DotInstaller::run  (template method skeleton)
 // ---------------------------------------------------------------------------
 
-asio::awaitable<void> DotInstaller::run()
+asio::awaitable<std::chrono::steady_clock::duration> DotInstaller::run()
 {
     if (co_await shouldSkip())
     {
         lg2::info("CAK already installed, skipping installation");
-        co_return;
+        co_return dot::Clock::duration::zero();
     }
 
     lg2::info("Starting CAK provisioning");
@@ -79,6 +79,14 @@ asio::awaitable<void> DotInstaller::run()
     }
 
     co_await doPreInstallCheck();
+    const auto start = dot::Clock::now();
+    co_await waitForDotReady();
+    const auto waited = dot::Clock::now() - start;
+    // The firmware may have completed initialization during discovery.
+    if (co_await shouldSkip())
+    {
+        co_return waited;
+    }
     co_await doInstall(payload);
 
     lg2::info("Performing L1 reset");
@@ -86,6 +94,7 @@ asio::awaitable<void> DotInstaller::run()
 
     co_await doVerify();
     lg2::info("CAK provisioning completed");
+    co_return waited;
 }
 
 // ---------------------------------------------------------------------------

@@ -26,6 +26,9 @@
 
 namespace fs = std::filesystem;
 
+// Allow slow inventory enumeration without spending CAK install attempts.
+constexpr int kDefaultDotReadyTimeoutMs = 90000;
+constexpr bool kUseEmDotTargets = DOT_KEYD_EM_TARGETS;
 constexpr int kDefaultInstallTimeoutMs = 30000;
 constexpr int kDefaultDotCakInitTimeoutMs = 30000;
 constexpr int kHmcRequestTimeoutMs = 30000;
@@ -99,6 +102,7 @@ struct HmclessExecConfig
 
 struct TimeoutsConfig
 {
+    int dotReadyMs{kDefaultDotReadyTimeoutMs};
     int installMs{kDefaultInstallTimeoutMs};
     int dotCakInitMs{kDefaultDotCakInitTimeoutMs};
 };

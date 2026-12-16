@@ -18,6 +18,7 @@
 #pragma once
 
 #include "config.hpp"
+#include "dot_readiness.hpp"
 
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/error.hpp>
@@ -64,18 +65,6 @@ class CpuInRecoveryException : public std::runtime_error
 };
 
 /**
- * Thrown when CAK installation fails after exhausting all retry attempts.
- * runCakInstall() maps this to the "CAK_Install_Failed" status.
- */
-class CakInstallFailedException : public std::runtime_error
-{
-  public:
-    explicit CakInstallFailedException(const std::string& msg) :
-        std::runtime_error(msg)
-    {}
-};
-
-/**
  * Thrown when L1 reset fails after exhausting all retry attempts.
  * runCakInstall() maps this to the "L1_Reset_Failed" status.
  */
@@ -89,7 +78,7 @@ class L1ResetFailedException : public std::runtime_error
 
 /**
  * Base class for CAK installers.  Implements the Template Method pattern:
- * run() defines the invariant skeleton (load → install → L1 reset → verify)
+ * run() defines the invariant skeleton (load → wait → install → reset → verify)
  * while subclasses supply the flow-specific steps via small virtual methods
  * that delegate to private helpers.
  */
@@ -98,7 +87,8 @@ class DotInstaller
   public:
     virtual ~DotInstaller() = default;
 
-    asio::awaitable<void> run();
+    // Return the readiness wait separately from the one-shot install budget.
+    asio::awaitable<std::chrono::steady_clock::duration> run();
 
   protected:
     explicit DotInstaller(const Config& config,
@@ -116,6 +106,11 @@ class DotInstaller
     }
     virtual asio::awaitable<void> doPreInstallCheck()
     {
+        co_return;
+    }
+    virtual asio::awaitable<void> waitForDotReady()
+    {
+        // The external binary installer owns its own transport.
         co_return;
     }
     virtual asio::awaitable<void> doInstall(const json& payload) = 0;

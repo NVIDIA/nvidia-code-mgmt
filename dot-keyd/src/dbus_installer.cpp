@@ -26,6 +26,7 @@
 #include <sdbusplus/message/native_types.hpp>
 #include <sdbusplus/message/types.hpp>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <optional>
@@ -33,6 +34,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <variant>
 
 using json = nlohmann::json;
 
@@ -65,6 +67,77 @@ asio::awaitable<T> getPropertyAwaitable(sdbusplus::asio::connection& bus,
                 });
         },
         asio::use_awaitable);
+}
+
+constexpr auto readinessCallTimeout = std::chrono::seconds(2);
+
+// Keep discovery and state reads within the same readiness deadline.
+template <typename Reply, typename... Args>
+static asio::awaitable<Reply>
+    readUntil(sdbusplus::asio::connection& bus, dot::Clock::time_point deadline,
+              const std::string& service, const std::string& path,
+              const char* interface, const char* method, const Args&... args)
+{
+    const auto now = dot::Clock::now();
+    const auto remaining =
+        std::chrono::duration_cast<std::chrono::microseconds>(
+            std::min(deadline, now + readinessCallTimeout) - now);
+    // A zero timeout selects the sd-bus default.
+    if (remaining.count() <= 0)
+    {
+        co_return Reply{};
+    }
+    co_return co_await asio::async_initiate<const asio::use_awaitable_t<>&,
+                                            void(Reply)>(
+        [&](auto handler) {
+            bus.async_method_call_timed(
+                [handler = std::move(handler)](boost::system::error_code ec,
+                                               Reply reply) mutable {
+                    handler(ec ? Reply{} : std::move(reply));
+                },
+                service, path, interface, method,
+                static_cast<uint64_t>(remaining.count()), args...);
+        },
+        asio::use_awaitable);
+}
+
+using Paths = std::vector<std::string>;
+
+static asio::awaitable<Paths> readDotTargets(sdbusplus::asio::connection& bus,
+                                             dot::Clock::time_point deadline)
+{
+    constexpr auto mapper = "xyz.openbmc_project.ObjectMapper";
+    constexpr auto targets = "xyz.openbmc_project.Configuration.DOTTargets";
+    const Paths interfaces{targets};
+    asio::steady_timer timer(co_await asio::this_coro::executor);
+    while (dot::Clock::now() < deadline)
+    {
+        auto records = co_await readUntil<Paths>(
+            bus, deadline, mapper, "/xyz/openbmc_project/object_mapper", mapper,
+            "GetSubTreePaths", "/xyz/openbmc_project/inventory", 0, interfaces);
+        if (records.size() > 1)
+        {
+            throw CakInstallFailedException("Multiple DOTTargets records");
+        }
+        if (!records.empty())
+        {
+            auto value =
+                co_await readUntil<std::variant<std::monostate, Paths>>(
+                    bus, deadline, "xyz.openbmc_project.EntityManager",
+                    records.front(), "org.freedesktop.DBus.Properties", "Get",
+                    targets, "Paths");
+            if (auto* paths = std::get_if<Paths>(&value))
+            {
+                dot::validateTargets(*paths);
+                co_return std::move(*paths);
+            }
+        }
+        timer.expires_at(
+            std::min(deadline, dot::Clock::now() + std::chrono::seconds(1)));
+        co_await timer.async_wait(asio::use_awaitable);
+    }
+    throw CakInstallFailedException(
+        "Timed out waiting for Entity Manager DOTTargets");
 }
 
 } // namespace
@@ -150,6 +223,33 @@ asio::awaitable<void> DbusInstaller::doPreInstallCheck()
             std::chrono::milliseconds(kDbusAsyncPollIntervalMs));
         co_await timer.async_wait(asio::use_awaitable);
     }
+}
+
+asio::awaitable<void> DbusInstaller::waitForDotReady()
+{
+    lg2::info("Waiting up to {TIMEOUT}ms for local DOT interfaces", "TIMEOUT",
+              config_.timeouts.dotReadyMs);
+    const auto start = dot::Clock::now();
+    const auto timeout = std::chrono::milliseconds(config_.timeouts.dotReadyMs);
+    if (kUseEmDotTargets)
+    {
+        // Resolve afresh on every attempt. The install loop uses this same
+        // list.
+        config_.dbusDotPaths = co_await readDotTargets(*bus_, start + timeout);
+    }
+    co_await dot::waitForTargets(
+        config_.dbusDotPaths, timeout,
+        [this](const std::string& path,
+               dot::Clock::time_point deadline) -> asio::awaitable<bool> {
+            // Unknown is a valid DOTState. Only the property must be readable.
+            auto value =
+                co_await readUntil<std::variant<std::monostate, std::string>>(
+                    *bus_, deadline, kNsmService, path,
+                    "org.freedesktop.DBus.Properties", "Get", kDotActionIntf,
+                    kDotStateProp);
+            co_return std::holds_alternative<std::string>(value);
+        },
+        start);
 }
 
 asio::awaitable<void> DbusInstaller::doInstall(const json& payload)

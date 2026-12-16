@@ -246,6 +246,10 @@ static Config parseConfig(const json& data)
     }
 
     const auto& timeouts = data.value("timeouts", json::object());
+    config.timeouts.dotReadyMs =
+        timeouts.value("dotReadyMs", kDefaultDotReadyTimeoutMs);
+    if (config.timeouts.dotReadyMs <= 0)
+        throw std::runtime_error("dotReadyMs must be positive");
     config.timeouts.installMs =
         timeouts.value("installMs", kDefaultInstallTimeoutMs);
     config.timeouts.dotCakInitMs =
@@ -369,9 +373,13 @@ static int installFlow(const Args& args)
     auto installer = createInstaller(config, bus);
 
     int result = ExitCode::kSuccess;
+    auto readinessWait = std::chrono::steady_clock::duration::zero();
+    auto start = std::chrono::steady_clock::now();
     boost::asio::co_spawn(
         io,
-        [&]() -> boost::asio::awaitable<void> { co_await installer->run(); },
+        [&]() -> boost::asio::awaitable<void> {
+            readinessWait = co_await installer->run();
+        },
         [&](std::exception_ptr ep) {
             if (ep)
             {
@@ -388,7 +396,6 @@ static int installFlow(const Args& args)
             io.stop();
         });
 
-    auto start = std::chrono::steady_clock::now();
     try
     {
         io.run();
@@ -403,9 +410,10 @@ static int installFlow(const Args& args)
     {
         return result;
     }
-    auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-                         std::chrono::steady_clock::now() - start)
-                         .count();
+    auto elapsedMs =
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - start - readinessWait)
+            .count();
     if (elapsedMs > config.timeouts.installMs)
     {
         std::cerr << "install timeout exceeded\n";
@@ -498,8 +506,7 @@ static boost::asio::awaitable<void> runCakInstall(ServiceState svc)
     catch (const CakInstallFailedException& ex)
     {
         svc.lastInstallStatus = "CAK_Install_Failed";
-        lg2::error("CAK installation failed after all retries: {ERROR}",
-                   "ERROR", ex.what());
+        lg2::error("CAK installation failed: {ERROR}", "ERROR", ex.what());
     }
     catch (const L1ResetFailedException& ex)
     {

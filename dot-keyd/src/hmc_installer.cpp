@@ -22,6 +22,7 @@
 #include <nlohmann/json.hpp>
 #include <phosphor-logging/lg2.hpp>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <set>
@@ -72,6 +73,47 @@ asio::awaitable<void> HmcInstaller::doPreInstallCheck()
     asio::steady_timer timer(co_await asio::this_coro::executor);
     timer.expires_after(std::chrono::seconds(1));
     co_await timer.async_wait(asio::use_awaitable);
+}
+
+asio::awaitable<void> HmcInstaller::waitForDotReady()
+{
+    lg2::info("Waiting up to {TIMEOUT}ms for HMC DOT install actions",
+              "TIMEOUT", config_.timeouts.dotReadyMs);
+    co_await dot::waitForTargets(
+        config_.hmc->installPaths,
+        std::chrono::milliseconds(config_.timeouts.dotReadyMs),
+        [this](const std::string& path,
+               dot::Clock::time_point deadline) -> asio::awaitable<bool> {
+            const auto actions = path.rfind("/Actions/");
+            if (actions == std::string::npos || actions == 0)
+            {
+                throw CakInstallFailedException(
+                    "Invalid HMC DOT install path " + path);
+            }
+            const auto resource = path.substr(0, actions);
+            try
+            {
+                const auto body = co_await httpRequest(http::verb::get,
+                                                       resource, "", deadline);
+                co_return dot::advertisesInstall(body, path);
+            }
+            catch (const boost::system::system_error& ex)
+            {
+                if (ex.code() == asio::error::operation_aborted)
+                {
+                    throw;
+                }
+                lg2::debug("HMC DOT probe failed for {PATH}: {ERROR}", "PATH",
+                           path, "ERROR", ex.what());
+            }
+            catch (const std::runtime_error& ex)
+            {
+                // GET failures (including HTTP 409) are not install results.
+                lg2::debug("HMC DOT resource unavailable at {PATH}: {ERROR}",
+                           "PATH", path, "ERROR", ex.what());
+            }
+            co_return false;
+        });
 }
 
 /** Sends the CAK payload to all install paths via Redfish, with retries. */
@@ -261,9 +303,10 @@ asio::awaitable<void>
  *  an IP address — async_resolve is intentionally avoided because on
  *  BOOST_ASIO_DISABLE_THREADS builds its cancellation handler attempts thread
  *  creation and throws EOPNOTSUPP. */
-asio::awaitable<std::string> HmcInstaller::httpRequest(http::verb method,
-                                                       const std::string& path,
-                                                       const std::string& body)
+asio::awaitable<std::string>
+    HmcInstaller::httpRequest(http::verb method, const std::string& path,
+                              const std::string& body,
+                              dot::Clock::time_point deadline)
 {
     auto executor = co_await asio::this_coro::executor;
     auto [host, port] = parseHost();
@@ -291,7 +334,9 @@ asio::awaitable<std::string> HmcInstaller::httpRequest(http::verb method,
     asio::ip::tcp::endpoint endpoint(addr, static_cast<uint16_t>(portNum));
 
     beast::tcp_stream stream(executor);
-    stream.expires_after(std::chrono::milliseconds(kHmcRequestTimeoutMs));
+    stream.expires_at(std::min(
+        deadline,
+        dot::Clock::now() + std::chrono::milliseconds(kHmcRequestTimeoutMs)));
     co_await stream.async_connect(endpoint, asio::use_awaitable);
 
     http::request<http::string_body> req{method, path, 11};
@@ -310,7 +355,9 @@ asio::awaitable<std::string> HmcInstaller::httpRequest(http::verb method,
                                         *config_.hmc->password));
     }
 
-    stream.expires_after(std::chrono::milliseconds(kHmcRequestTimeoutMs));
+    stream.expires_at(std::min(
+        deadline,
+        dot::Clock::now() + std::chrono::milliseconds(kHmcRequestTimeoutMs)));
     co_await http::async_write(stream, req, asio::use_awaitable);
 
     beast::flat_buffer buf;

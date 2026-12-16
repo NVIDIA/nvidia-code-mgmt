@@ -509,6 +509,11 @@ option('DOT_KEYD_SUPPORT',
        value: 'disabled',
        description: 'Enables dot-keyd support')
 
+option('DOT_KEYD_EM_TARGETS',
+       type: 'feature',
+       value: 'disabled',
+       description: 'Use the local DOTTargets list selected by Entity Manager')
+
 option('DOT_KEYD_CAK_KEY',
        type: 'string',
        value: '',
