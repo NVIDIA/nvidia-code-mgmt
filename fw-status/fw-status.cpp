@@ -678,10 +678,11 @@ void reconcileChassisPowerState(const std::string& powerState)
     }
 }
 
-// One-shot timer that re-runs publishDBusRecoveryObject() while a recovery
+// Periodic timer that re-runs publishDBusRecoveryObject() while a recovery
 // record is withheld for a missing usb<N>/busnum. Nothing signals that file
 // appearing, so without it such a device stays unpublished until an unrelated
-// entity-manager signal arrives.
+// entity-manager signal arrives. It is periodic because sdbusplus::Timer stops
+// a one-shot source again when the callback that re-armed it returns.
 std::unique_ptr<sdbusplus::Timer> busnumRetryTimer;
 size_t busnumRetries = 0;
 void publishDBusRecoveryObject();
@@ -689,21 +690,42 @@ void publishDBusRecoveryObject();
 void scheduleBusnumRetry()
 {
     namespace rec = nvidia::software::updater::em_recovery;
+    if (rec::withheldRecords() == 0)
+    {
+        busnumRetries = 0;
+        if (busnumRetryTimer)
+        {
+            busnumRetryTimer->stop();
+        }
+        return;
+    }
+    // A signal must neither spend attempts nor restart a running timer.
+    if (busnumRetryTimer && busnumRetryTimer->isRunning())
+    {
+        return;
+    }
     if (!rec::busRetryDue(busnumRetries))
     {
         return;
     }
     if (!busnumRetryTimer)
     {
-        busnumRetryTimer = std::make_unique<sdbusplus::Timer>(
-            getEvent().get(), []() { publishDBusRecoveryObject(); });
+        busnumRetryTimer =
+            std::make_unique<sdbusplus::Timer>(getEvent().get(), []() {
+                publishDBusRecoveryObject();
+                if (!nvidia::software::updater::em_recovery::busRetryDue(
+                        busnumRetries))
+                {
+                    busnumRetryTimer->stop();
+                }
+            });
     }
     try
     {
-        // start() replaces an armed timer, so only one is ever pending.
         busnumRetryTimer->start(
             std::chrono::duration_cast<std::chrono::microseconds>(
-                std::chrono::seconds(rec::busRetryIntervalSeconds)));
+                std::chrono::seconds(rec::busRetryIntervalSeconds)),
+            true);
     }
     catch (const std::exception& e)
     {

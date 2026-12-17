@@ -9,9 +9,11 @@
 
 #include <chrono>
 #include <coroutine>
+#include <cstdlib>
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "gtest/gtest.h"
@@ -910,15 +912,32 @@ TEST_F(FWStatusGlacierGpioTest, GPIOResourceCoversGuardAndDiscoveryBranches)
     erotIntr.triggerMctpDiscovery();
     EXPECT_TRUE(test::fw_status_fake_dbus::restartedUnits.empty());
 
-    // initEndpoint: with an MCTP interface the EID is assigned through mctpd
-    // and the target is left alone. The fake bus cannot complete the call, so
-    // the setup fails and initEndpoint reports it instead of claiming success.
-    erotIntr.mctpInterface = "mctp-i2c4";
-    erotIntr.systemTarget = "erot-intr.target";
-    EXPECT_FALSE(erotIntr.initEndpoint());
-    EXPECT_TRUE(test::fw_status_fake_dbus::restartedUnits.empty());
-    erotIntr.systemTarget.clear();
-    EXPECT_FALSE(erotIntr.initEndpoint());
+    // initEndpoint opens its own default bus, not the fixture's fake one. Point
+    // both default buses at an address nobody listens on so the setup fails
+    // the same way on every host, and is reported instead of claimed.
+    {
+        const char* const busVars[] = {"DBUS_SYSTEM_BUS_ADDRESS",
+                                       "DBUS_SESSION_BUS_ADDRESS"};
+        std::vector<std::pair<std::string, std::optional<std::string>>> saved;
+        for (const char* var : busVars)
+        {
+            const char* old = std::getenv(var);
+            saved.emplace_back(var, old ? std::optional<std::string>(old)
+                                        : std::nullopt);
+            setenv(var, "unix:path=/nonexistent/fw-status-test-bus", 1);
+        }
+        erotIntr.mctpInterface = "mctp-i2c4";
+        erotIntr.systemTarget = "erot-intr.target";
+        EXPECT_FALSE(erotIntr.initEndpoint());
+        EXPECT_TRUE(test::fw_status_fake_dbus::restartedUnits.empty());
+        erotIntr.systemTarget.clear();
+        EXPECT_FALSE(erotIntr.initEndpoint());
+        for (const auto& [var, value] : saved)
+        {
+            value ? setenv(var.c_str(), value->c_str(), 1)
+                  : unsetenv(var.c_str());
+        }
+    }
     // Neither an interface nor a target: nothing to set up.
     erotIntr.mctpInterface.clear();
     EXPECT_FALSE(erotIntr.initEndpoint());

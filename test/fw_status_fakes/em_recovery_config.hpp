@@ -29,6 +29,11 @@ inline bool touchesConfig(const InterfaceMap& ifaces)
 // The fake snapshot never withholds a record, so no retry is ever due.
 constexpr size_t busRetryIntervalSeconds = 5;
 
+inline size_t withheldRecords()
+{
+    return 0;
+}
+
 inline bool busRetryDue(size_t&)
 {
     return false;

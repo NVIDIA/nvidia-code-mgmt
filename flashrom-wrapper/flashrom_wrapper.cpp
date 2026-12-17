@@ -1380,9 +1380,19 @@ bool spiRetryPending = false;
 void scheduleSpiRetry()
 {
     namespace rec = nvidia::software::updater::em_recovery;
+    if (!spiRetryTimer)
+    {
+        return;
+    }
+    // A fully populated snapshot ends the episode even while a timer is
+    // pending, so the next withheld record starts with a fresh budget.
+    if (rec::withheldRecords() == 0)
+    {
+        spiRetries = 0;
+    }
     // At most one timer is armed, and it is not armed for an attempt that
     // cannot be made.
-    if (!spiRetryTimer || spiRetryPending || !rec::busRetryDue(spiRetries))
+    if (spiRetryPending || !rec::busRetryDue(spiRetries))
     {
         return;
     }
