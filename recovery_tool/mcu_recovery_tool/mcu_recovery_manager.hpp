@@ -154,8 +154,9 @@ class MCURecoveryManager
      * @param deviceId The MCU device identifier from configuration.
      * @param binaryFilePath The path to the binary file to be used for
      * recovery.
+     * @return True if the MCU is healthy after the recovery.
      */
-    void performRecovery(const std::string& deviceId,
+    bool performRecovery(const std::string& deviceId,
                          const std::string& binaryFilePath);
 
     /**
@@ -164,8 +165,10 @@ class MCURecoveryManager
      * @param binaryFilePath The path to the binary file to be used for
      * recovery.
      * @param forceUpdate Force the recovery flow to update the MCU device.
+     * @return False if the file is invalid or an MCU that needed recovery
+     * was not recovered. An MCU absent at the first probe is not a failure.
      */
-    void performRecoveryFlow(const std::string& binaryFilePath,
+    bool performRecoveryFlow(const std::string& binaryFilePath,
                              bool forceUpdate);
 
     /**

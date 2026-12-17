@@ -380,7 +380,8 @@ When **PerformRecovery** (or the simple **mcu-recovery** app) runs:
 5. **Enter recovery** – If recovery is needed (or forced): recovery pin low,
    reset pin low→high (500 ms active, then 3 s delay).
 6. **Provisioning check** – Non-provisioned (e.g. wrong vendor ID) devices are
-   skipped with an error.
+   skipped with an error, and the flow reports a failure (`mcu-recovery` then
+   exits non-zero; `mcu-recovery-tool` ignores the result).
 7. **blhost** – Security state, optional encrypt-key check, then
    `receive-sb-file <image>`.
 8. **Exit recovery** – Recovery pin high, reset toggle; wait for device to come
@@ -412,7 +413,8 @@ Common error paths:
 - **Invalid SB file** – SB3/SB4 header check failed.
 - **Security / key** – UNSECURE device and encrypt key not set, or read-memory
   failed.
-- **Not provisioned** – Device skipped (e.g. wrong vendor ID).
+- **Not provisioned** – Device skipped (e.g. wrong vendor ID). `mcu-recovery`
+  exits non-zero; `mcu-recovery-tool` ignores the result.
 
 When the tool is used with a message registry (e.g. **mcu-recovery**), errors
 are also reported via the registry (e.g. `deviceRecoveryFailed`,

@@ -64,7 +64,11 @@ int main(int argc, char* argv[])
             lg2::error("Failed to initialize recovery manager");
             return -1;
         }
-        recoveryManager.performRecoveryFlow(binaryFilePath, false);
+        if (!recoveryManager.performRecoveryFlow(binaryFilePath, false))
+        {
+            // A non-zero exit fails the unit, so code-manager fails the update.
+            return -1;
+        }
 
         return 0;
     }

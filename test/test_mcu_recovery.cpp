@@ -1353,14 +1353,14 @@ TEST_F(MCURecoveryTest, ValidationStatusAndRecoveryCommandsAreCovered)
 
     popenExpectations.push_back(
         {.needle = "get-property security-state", .output = "Failure\n"});
-    manager.performRecovery("i2c", sb3Path.string());
+    EXPECT_FALSE(manager.performRecovery("i2c", sb3Path.string()));
 
     popenExpectations.push_back(
         {.needle = "get-property security-state",
          .output = "Response status = Success\nUNSECURE\n"});
     popenExpectations.push_back(
         {.needle = "read-memory 0x1004160 48", .output = "Failure\n"});
-    manager.performRecovery("i2c", sb3Path.string());
+    EXPECT_FALSE(manager.performRecovery("i2c", sb3Path.string()));
 
     popenExpectations.push_back(
         {.needle = "get-property security-state",
@@ -1372,13 +1372,13 @@ TEST_F(MCURecoveryTest, ValidationStatusAndRecoveryCommandsAreCovered)
                    "00000000000000000000000000000000\n"
                    "00000000000000000000000000000000\n"
                    "00000000000000000000000000000000\n"});
-    manager.performRecovery("i2c", sb3Path.string());
+    EXPECT_FALSE(manager.performRecovery("i2c", sb3Path.string()));
 
     popenExpectations.push_back({.needle = "get-property security-state",
                                  .output = "Response status = Success\n"});
     popenExpectations.push_back(
         {.needle = "receive-sb-file", .output = "Failure\n"});
-    manager.performRecovery("i2c", sb3Path.string());
+    EXPECT_FALSE(manager.performRecovery("i2c", sb3Path.string()));
 
     popenExpectations.push_back({.needle = "get-property security-state",
                                  .output = "Response status = Success\n"});
@@ -1386,7 +1386,7 @@ TEST_F(MCURecoveryTest, ValidationStatusAndRecoveryCommandsAreCovered)
         {.needle = "receive-sb-file", .output = "Response status = Success\n"});
     pushProbeFailureAtQuick();
     pushProbeFailureAtQuick();
-    manager.performRecovery("i2c", sb3Path.string());
+    EXPECT_FALSE(manager.performRecovery("i2c", sb3Path.string()));
 
     popenExpectations.push_back({.needle = "get-property security-state",
                                  .output = "Response status = Success\n"});
@@ -1394,25 +1394,25 @@ TEST_F(MCURecoveryTest, ValidationStatusAndRecoveryCommandsAreCovered)
         {.needle = "receive-sb-file", .output = "Response status = Success\n"});
     pushProbeSuccess();
     pushProbeFailureAtQuick();
-    manager.performRecovery("i2c", sb3Path.string());
+    EXPECT_TRUE(manager.performRecovery("i2c", sb3Path.string()));
     EXPECT_FALSE(popenCommands.empty());
     EXPECT_NE(popenCommands.back().find("/dev/i2c-3,0x20"), std::string::npos);
 
     popenExpectations.push_back({.needle = "get-property security-state",
                                  .output = "",
                                  .failOpen = true});
-    manager.performRecovery("i2c", sb3Path.string());
+    EXPECT_FALSE(manager.performRecovery("i2c", sb3Path.string()));
 
-    manager.performRecovery("unknown", sb3Path.string());
+    EXPECT_FALSE(manager.performRecovery("unknown", sb3Path.string()));
     manager.mcuMap.erase("unknown");
 
     popenCommands.clear();
-    manager.performRecoveryFlow(badPath.string(), false);
+    EXPECT_FALSE(manager.performRecoveryFlow(badPath.string(), false));
     EXPECT_TRUE(popenCommands.empty());
 
     pushProbeSuccess();
     pushProbeFailureAtQuick();
-    manager.performRecoveryFlow(sb3Path.string(), false);
+    EXPECT_TRUE(manager.performRecoveryFlow(sb3Path.string(), false));
     EXPECT_TRUE(popenCommands.empty());
 
     pushProbeFailureAtQuick();
@@ -1425,7 +1425,7 @@ TEST_F(MCURecoveryTest, ValidationStatusAndRecoveryCommandsAreCovered)
         {.needle = "receive-sb-file", .output = "Response status = Success\n"});
     pushProbeSuccess();
     pushProbeFailureAtQuick();
-    manager.performRecoveryFlow(sb3Path.string(), false);
+    EXPECT_TRUE(manager.performRecoveryFlow(sb3Path.string(), false));
 
     manager.showAllDeviceStatus();
 }
@@ -1737,7 +1737,7 @@ TEST_F(MCURecoveryTest, RecoveryFlowRegistryBranchesAreCovered)
     unprovManager.mcuMap = {{"usb", unprovInfo}};
     unprovManager.messageRegistry = std::make_unique<MessageRegistry>();
     pushDeviceListResponse(1, {unprovDevice});
-    unprovManager.performRecoveryFlow(validSb3.string(), false);
+    EXPECT_FALSE(unprovManager.performRecoveryFlow(validSb3.string(), false));
 
     MCUInfo healthyInfo{};
     healthyInfo.device = "usb-healthy";
@@ -1757,7 +1757,7 @@ TEST_F(MCURecoveryTest, RecoveryFlowRegistryBranchesAreCovered)
     healthyManager.mcuMap = {{"usb", healthyInfo}};
     healthyManager.messageRegistry = std::make_unique<MessageRegistry>();
     pushDeviceListResponse(1, {healthyDevice});
-    healthyManager.performRecoveryFlow(validSb3.string(), false);
+    EXPECT_TRUE(healthyManager.performRecoveryFlow(validSb3.string(), false));
 }
 
 TEST_F(MCURecoveryTest, UsbPathFormattingAndRegistryRetryBranchesAreCovered)
@@ -1838,7 +1838,8 @@ TEST_F(MCURecoveryTest, RecoveryFlowCoversUpdateFailuresBeforeAndAfterReset)
     earlyFailManager.mcuMap = {{"i2c", i2cInfo}};
     pushProbeFailureAtQuick();
     pushProbeFailureAtQuick();
-    earlyFailManager.performRecoveryFlow(validSb3.string(), false);
+    // Absent at the first probe: not a failure.
+    EXPECT_TRUE(earlyFailManager.performRecoveryFlow(validSb3.string(), false));
 
     MCURecoveryManager forceUpdateManager;
     forceUpdateManager.mcuMap = {{"i2c", i2cInfo}};
@@ -1850,10 +1851,12 @@ TEST_F(MCURecoveryTest, RecoveryFlowCoversUpdateFailuresBeforeAndAfterReset)
     pushProbeFailureAtQuick();
     pushProbeFailureAtQuick();
     pushProbeFailureAtQuick();
-    forceUpdateManager.performRecoveryFlow(validSb3.string(), true);
+    EXPECT_FALSE(
+        forceUpdateManager.performRecoveryFlow(validSb3.string(), true));
 
     MCURecoveryManager unhealthyManager;
     unhealthyManager.mcuMap = {{"i2c", i2cInfo}};
+    unhealthyManager.messageRegistry = std::make_unique<MessageRegistry>();
     unhealthyManager.mcuDevices["i2c"].resetPin =
         gpiod::find_line("RESET_FLOW_FAIL");
     unhealthyManager.mcuDevices["i2c"].recoveryPin =
@@ -1862,7 +1865,61 @@ TEST_F(MCURecoveryTest, RecoveryFlowCoversUpdateFailuresBeforeAndAfterReset)
     pushProbeSuccess();
     pushProbeFailureAtQuick();
     pushProbeFailureAtQuick();
-    unhealthyManager.performRecoveryFlow(validSb3.string(), false);
+    EXPECT_FALSE(
+        unhealthyManager.performRecoveryFlow(validSb3.string(), false));
+    // Not found in recovery mode: named, and its strap released.
+    const auto& errors = test::mcu_fake_registry::resourceErrors;
+    ASSERT_EQ(errors.size(), 1u);
+    EXPECT_EQ(errors[0].errorCode, deviceRecoveryFailed);
+    EXPECT_EQ(errors[0].deviceName, "i2c-flow");
+    EXPECT_EQ(test::mcu_fake_gpio::lines["REC_FLOW_FAIL"].setValues.back(), 1);
+}
+
+TEST_F(MCURecoveryTest, RecoveryFlowFailsButStillRecoversTheNextMcu)
+{
+    using mcu_recovery_manager::MCUInfo;
+    using mcu_recovery_manager::MCURecoveryManager;
+
+    auto validSb3 =
+        writeTempFile("flow_two_mcus.sb3",
+                      {0x73, 0x62, 0x76, 0x33, 0x01, 0x00, 0x03, 0x00, 0xAA});
+
+    MCUInfo first{};
+    first.device = "first";
+    first.i2cBus = 21;
+    first.normalI2cAddress = 0x10;
+    first.recoveryI2cAddress = 0x20;
+    first.interfaceType = MCUInfo::InterfaceType::I2C;
+    MCUInfo second = first;
+    second.device = "second";
+    second.i2cBus = 22;
+
+    MCURecoveryManager manager;
+    manager.mcuMap = {{"a", first}, {"b", second}};
+
+    // Both are in recovery mode; "a" fails its first blhost step.
+    pushProbeFailureAtQuick();
+    pushProbeSuccess();
+    pushProbeFailureAtQuick();
+    pushProbeSuccess();
+    popenExpectations.push_back(
+        {.needle = "get-property security-state", .output = "Failure\n"});
+    pushProbeFailureAtQuick();
+    pushProbeSuccess();
+    pushProbeFailureAtQuick();
+    pushProbeSuccess();
+    popenExpectations.push_back({.needle = "get-property security-state",
+                                 .output = "Response status = Success\n"});
+    popenExpectations.push_back(
+        {.needle = "receive-sb-file", .output = "Response status = Success\n"});
+    pushProbeSuccess();
+    pushProbeFailureAtQuick();
+
+    EXPECT_FALSE(manager.performRecoveryFlow(validSb3.string(), false));
+    ASSERT_FALSE(popenCommands.empty());
+    EXPECT_NE(popenCommands.back().find("receive-sb-file"), std::string::npos);
+    EXPECT_NE(popenCommands.back().find("/dev/i2c-22,0x20"), std::string::npos);
+    EXPECT_TRUE(manager.isHealthy("b"));
 }
 
 // Severity contract. Recovery errors land in the shared FWUpdate logging
@@ -1937,6 +1994,32 @@ TEST_F(MCURecoveryTest, RecoveryFailureReportsDeviceRecoveryFailedAtCritical)
     EXPECT_EQ(errors[0].errorCode, deviceRecoveryFailed);
     EXPECT_EQ(errors[0].deviceName, "FW_IO_Board_SMA_2");
     EXPECT_EQ(errors[0].severity, Level::Critical);
+}
+
+TEST_F(MCURecoveryTest, RecoveryErrorIsReportedWhenTheGpioWriteFails)
+{
+    using mcu_recovery_manager::MCUInfo;
+    using mcu_recovery_manager::MCURecoveryManager;
+
+    MCUInfo i2cInfo{};
+    i2cInfo.device = "FW_IO_Board_SMA_3";
+    i2cInfo.resetGpioName = "RESET_THROW";
+    i2cInfo.recoveryGpioName = "REC_THROW";
+    i2cInfo.interfaceType = MCUInfo::InterfaceType::I2C;
+    test::mcu_fake_gpio::lines["RESET_THROW"] = {};
+    test::mcu_fake_gpio::lines["REC_THROW"].throwOnSet = true;
+
+    MCURecoveryManager manager;
+    manager.mcuMap = {{"i2c", i2cInfo}};
+    manager.mcuDevices["i2c"].resetPin = gpiod::find_line("RESET_THROW");
+    manager.mcuDevices["i2c"].recoveryPin = gpiod::find_line("REC_THROW");
+    manager.messageRegistry = std::make_unique<MessageRegistry>();
+
+    EXPECT_NO_THROW(manager.handleRecoveryError("i2c"));
+    const auto& errors = test::mcu_fake_registry::resourceErrors;
+    ASSERT_EQ(errors.size(), 1u);
+    EXPECT_EQ(errors[0].errorCode, deviceRecoveryFailed);
+    EXPECT_EQ(errors[0].deviceName, "FW_IO_Board_SMA_3");
 }
 
 #ifdef USB_RECOVERY_COMPAT_NO_UDEV
