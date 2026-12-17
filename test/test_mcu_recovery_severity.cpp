@@ -18,9 +18,12 @@
 
 #include <sdbusplus/bus.hpp>
 
+#include <filesystem>
+#include <fstream>
 #include <map>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -76,6 +79,18 @@ std::map<std::string, MCUInfo> absentI2cDevice()
     return {{"mcu0", info}};
 }
 
+std::string writeTempFile(const std::string& name,
+                          const std::vector<char>& bytes)
+{
+    auto path = std::filesystem::temp_directory_path() / name;
+    std::ofstream file;
+    file.exceptions(std::ios::failbit | std::ios::badbit);
+    file.open(path, std::ios::binary);
+    file.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    file.close();
+    return path.string();
+}
+
 } // namespace
 
 // Enumeration is not a recovery request: an MCU that is absent is nothing to
@@ -113,4 +128,26 @@ TEST(MCURecoverySeverity, RecoveryFailureReportsDeviceRecoveryFailed)
                                    /*initGpio=*/false));
 
     MCURecoveryManagerTestAccess::handleRecoveryError(manager, "mcu0");
+}
+
+// mcu-recovery exits with this result, and its unit result decides whether
+// code-manager fails the update.
+TEST(MCURecoverySeverity, RecoveryFlowReturnsItsOutcome)
+{
+    auto bus = sdbusplus::bus::new_default();
+    auto registry =
+        std::make_unique<::testing::NiceMock<MockMessageRegistry>>(bus);
+
+    MCURecoveryManager manager;
+    ASSERT_TRUE(manager.initialize(absentI2cDevice(), std::move(registry),
+                                   /*initGpio=*/false));
+
+    auto sb3 = writeTempFile("severity_flow.sb3",
+                             {0x73, 0x62, 0x76, 0x33, 0x01, 0x00, 0x03, 0x00});
+    auto bad = writeTempFile("severity_flow.bad",
+                             {0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07});
+
+    // An MCU absent at the first probe has nothing to recover.
+    EXPECT_TRUE(manager.performRecoveryFlow(sb3, false));
+    EXPECT_FALSE(manager.performRecoveryFlow(bad, false));
 }

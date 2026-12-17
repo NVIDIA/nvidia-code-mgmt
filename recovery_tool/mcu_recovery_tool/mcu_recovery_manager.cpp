@@ -347,7 +347,16 @@ void MCURecoveryManager::exitRecoveryMode(const std::string& deviceId)
 
 void MCURecoveryManager::handleRecoveryError(const std::string& deviceId)
 {
-    exitRecoveryMode(deviceId);
+    try
+    {
+        exitRecoveryMode(deviceId);
+    }
+    catch (const std::exception& e)
+    {
+        // Report this MCU and go on with the others.
+        lg2::error("Failed to exit recovery mode for {DEV}: {ERR}", "DEV",
+                   mcuMap[deviceId].device, "ERR", e.what());
+    }
     if (messageRegistry)
     {
         messageRegistry->createMessageRegistryResourceErrors(
@@ -852,7 +861,7 @@ bool MCURecoveryManager::isSB3FileValid(const std::string& binaryFilePath)
     return true;
 }
 
-void MCURecoveryManager::performRecovery(const std::string& deviceId,
+bool MCURecoveryManager::performRecovery(const std::string& deviceId,
                                          const std::string& binaryFilePath)
 {
     const auto& info = mcuMap[deviceId];
@@ -866,7 +875,7 @@ void MCURecoveryManager::performRecovery(const std::string& deviceId,
                 "Failed to refresh ISP USB device info before blhost for {DEV}",
                 "DEV", info.device);
             handleRecoveryError(deviceId);
-            return;
+            return false;
         }
 #endif
 
@@ -886,7 +895,7 @@ void MCURecoveryManager::performRecovery(const std::string& deviceId,
     else
     {
         lg2::error("Unknown interface for {DEV}", "DEV", info.device);
-        return;
+        return false;
     }
 
     lg2::info("Performing recovery on {DEV}", "DEV", mcuMap[deviceId].device);
@@ -915,7 +924,7 @@ void MCURecoveryManager::performRecovery(const std::string& deviceId,
                     mcuMap[deviceId].device);
             }
             handleRecoveryError(deviceId);
-            return;
+            return false;
         }
 
         // check if MCU is locked
@@ -953,7 +962,7 @@ void MCURecoveryManager::performRecovery(const std::string& deviceId,
                         mcuMap[deviceId].device);
                 }
                 handleRecoveryError(deviceId);
-                return;
+                return false;
             }
 
             if (isEncryptKeyEmpty(getKeyOutput))
@@ -968,7 +977,7 @@ void MCURecoveryManager::performRecovery(const std::string& deviceId,
                         mcuMap[deviceId].device);
                 }
                 handleRecoveryError(deviceId);
-                return;
+                return false;
             }
         }
 
@@ -988,7 +997,7 @@ void MCURecoveryManager::performRecovery(const std::string& deviceId,
                     mcuMap[deviceId].device);
             }
             handleRecoveryError(deviceId);
-            return;
+            return false;
         }
 
         // exit recovery mode
@@ -997,13 +1006,13 @@ void MCURecoveryManager::performRecovery(const std::string& deviceId,
         if (!resetUsbContext())
         {
             handleRecoveryError(deviceId);
-            return;
+            return false;
         }
 #endif
         if (!updateDevInfo(deviceId))
         {
             handleRecoveryError(deviceId);
-            return;
+            return false;
         }
 
         if (isHealthy(deviceId))
@@ -1027,6 +1036,7 @@ void MCURecoveryManager::performRecovery(const std::string& deviceId,
                 messageRegistry->createMessageRegistry(recoverySuccessful,
                                                        mcuMap[deviceId].device);
             }
+            return true;
         }
         else
         {
@@ -1052,7 +1062,7 @@ void MCURecoveryManager::performRecovery(const std::string& deviceId,
                     deviceRecoveryFailed, mcuMap[deviceId].device);
             }
         }
-        return;
+        return false;
     }
     catch (const std::exception& e)
     {
@@ -1065,9 +1075,10 @@ void MCURecoveryManager::performRecovery(const std::string& deviceId,
                 mcuMap[deviceId].device);
         }
     }
+    return false;
 }
 
-void MCURecoveryManager::performRecoveryFlow(const std::string& binaryFilePath,
+bool MCURecoveryManager::performRecoveryFlow(const std::string& binaryFilePath,
                                              bool forceUpdate)
 {
     lg2::info("Starting MCU Recovery flow...");
@@ -1081,9 +1092,10 @@ void MCURecoveryManager::performRecoveryFlow(const std::string& binaryFilePath,
                 static_cast<ErrorCode>(MCURecoveryErrorCode::InvalidSBFile),
                 "Invalid SB3/SB4 file");
         }
-        return;
+        return false;
     }
 
+    bool recovered = true;
     // Go through all MCUs and perform recovery if needed
     for (const auto& [deviceId, mcuInfo] : mcuMap)
     {
@@ -1104,6 +1116,7 @@ void MCURecoveryManager::performRecoveryFlow(const std::string& binaryFilePath,
                         MCURecoveryErrorCode::DevNotProvisioned),
                     mcuMap[deviceId].device);
             }
+            recovered = false;
             continue;
         }
 
@@ -1119,9 +1132,12 @@ void MCURecoveryManager::performRecoveryFlow(const std::string& binaryFilePath,
                 (void)enterRecoveryMode(deviceId);
                 if (!updateDevInfo(deviceId))
                 {
+                    handleRecoveryError(deviceId);
+                    recovered = false;
                     continue;
                 }
-                performRecovery(deviceId, binaryFilePath);
+                recovered =
+                    performRecovery(deviceId, binaryFilePath) && recovered;
             }
             else
             {
@@ -1146,13 +1162,16 @@ void MCURecoveryManager::performRecoveryFlow(const std::string& binaryFilePath,
             (void)enterRecoveryMode(deviceId);
             if (!updateDevInfo(deviceId))
             {
+                handleRecoveryError(deviceId);
+                recovered = false;
                 continue;
             }
-            performRecovery(deviceId, binaryFilePath);
+            recovered = performRecovery(deviceId, binaryFilePath) && recovered;
         }
     }
 
     lg2::info("MCU Recovery flow completed");
+    return recovered;
 }
 
 void MCURecoveryManager::performResetFlow()
