@@ -435,22 +435,9 @@ void applyChassisConnectionAndRefresh(const InterfaceMap& interfaces,
  *         - No MCU configurations are found
  *         - D-Bus query fails
  */
-std::map<std::string, mcu_recovery_manager::MCUInfo> getMCUConfig()
+std::map<std::string, mcu_recovery_manager::MCUInfo> getMCUConfig(
+    const nvidia::software::updater::ObjectValueTree& managedObjects)
 {
-    auto dbusUtil = nvidia::software::updater::DBUSUtils(getBus());
-    nvidia::software::updater::ObjectValueTree managedObjects;
-    try
-    {
-        managedObjects = dbusUtil.getManagedObjects(entityManagerService,
-                                                    entityManagerObjManager);
-    }
-    catch (const std::exception& e)
-    {
-        lg2::error("Failed to get MCU configuration objects: {ERR}", "ERR",
-                   e.what());
-        return {};
-    }
-
     std::map<std::string, mcu_recovery_manager::MCUInfo> mcuMap;
 
     for (const auto& [emObjectPath, interfaces] : managedObjects)
@@ -568,6 +555,22 @@ std::map<std::string, mcu_recovery_manager::MCUInfo> getMCUConfig()
     }
 
     return mcuMap;
+}
+
+std::map<std::string, mcu_recovery_manager::MCUInfo> getMCUConfig()
+{
+    auto dbusUtil = nvidia::software::updater::DBUSUtils(getBus());
+    try
+    {
+        return getMCUConfig(dbusUtil.getManagedObjects(
+            entityManagerService, entityManagerObjManager));
+    }
+    catch (const std::exception& e)
+    {
+        lg2::error("Failed to get MCU configuration objects: {ERR}", "ERR",
+                   e.what());
+        return {};
+    }
 }
 
 /**
@@ -749,7 +752,7 @@ void publishDBusRecoveryObject()
     const auto initialChassisPowerState = dbusUtil.getHostPwrStatus();
     auto& event = getEvent();
 
-    auto mcuMap = getMCUConfig();
+    auto mcuMap = getMCUConfig(managedObjects);
 
     // EntityManager publishes recovery configs incrementally, so this function
     // may run more than once (see checkEntityManagerAvailability). Guard the
