@@ -746,6 +746,92 @@ TEST_F(UsbDfuRecoveryTest, DeassertRecoveryMode_ReleasesSession)
 }
 
 // ============================================================================
+// forceRecoveryMode tests (fw-status force recovery)
+// ============================================================================
+
+TEST_F(UsbDfuRecoveryTest, ForceRecoveryMode_SuccessReleasesStrapWithoutReset)
+{
+    makeRecoveryReady();
+
+    UsbDfuRecovery dut(makeConfig());
+    nlohmann::json out;
+    EXPECT_TRUE(dut.forceRecoveryMode(out));
+    EXPECT_EQ(out["Status"].get<std::string>(), "Successful");
+
+    auto& rec = test::usbdfu_fake_gpio::lines[kRecovery];
+    auto& rst = test::usbdfu_fake_gpio::lines[kReset];
+    auto& mux = test::usbdfu_fake_gpio::lines[kSpiMux];
+    // Strap asserted, then released; one reset pulse only
+    EXPECT_EQ(rec.setValues, (std::vector<int>{1, 0}));
+    EXPECT_EQ(rst.setValues, (std::vector<int>{0, 1}));
+    // SPI mux stays at HMC ownership
+    EXPECT_EQ(mux.setValues, (std::vector<int>{0, 0}));
+    EXPECT_FALSE(static_cast<bool>(dut.session_));
+}
+
+TEST_F(UsbDfuRecoveryTest, ForceRecoveryMode_TimeoutDeassertsWithReset)
+{
+    registerAllLines();
+    // No DFU device appears
+
+    UsbDfuRecovery dut(makeConfig());
+    nlohmann::json out;
+    EXPECT_FALSE(dut.forceRecoveryMode(out));
+    EXPECT_EQ(out["Status"].get<std::string>(), "Failed");
+    EXPECT_EQ(out["ErrorCode"].get<uint8_t>(), kDfuEnumerationFailed);
+
+    auto& rec = test::usbdfu_fake_gpio::lines[kRecovery];
+    auto& rst = test::usbdfu_fake_gpio::lines[kReset];
+    EXPECT_EQ(rec.setValues.back(), 0);
+    // Second reset pulse boots the HMC normally
+    EXPECT_EQ(rst.setValues, (std::vector<int>{0, 1, 0, 1}));
+    EXPECT_FALSE(static_cast<bool>(dut.session_));
+}
+
+TEST_F(UsbDfuRecoveryTest, ForceRecoveryMode_GpioFailureNeverPulsesReset)
+{
+    registerAllLines();
+    fakeUsbDevice("1-1", kVid, kPid);
+    // SPI mux held elsewhere (e.g. by the worker)
+    test::usbdfu_fake_gpio::lines[kSpiMux].throwOnRequest = true;
+
+    UsbDfuRecovery dut(makeConfig());
+    nlohmann::json out;
+    EXPECT_FALSE(dut.forceRecoveryMode(out));
+    EXPECT_EQ(out["ErrorCode"].get<uint8_t>(), kGpioAssertFailed);
+    EXPECT_TRUE(test::usbdfu_fake_gpio::lines[kReset].setValues.empty());
+    EXPECT_TRUE(test::usbdfu_fake_gpio::lines[kRecovery].setValues.empty());
+}
+
+TEST_F(UsbDfuRecoveryTest, ForceRecoveryMode_ResetFailureReleasesStrap)
+{
+    registerAllLines();
+    test::usbdfu_fake_gpio::lines[kReset].throwOnRequest = true;
+
+    UsbDfuRecovery dut(makeConfig());
+    nlohmann::json out;
+    EXPECT_FALSE(dut.forceRecoveryMode(out));
+    EXPECT_EQ(out["ErrorCode"].get<uint8_t>(), kGpioAssertFailed);
+    // Strap driven, then dropped again without a reset
+    EXPECT_EQ(test::usbdfu_fake_gpio::lines[kRecovery].setValues,
+              (std::vector<int>{1, 0}));
+    EXPECT_FALSE(static_cast<bool>(dut.session_));
+}
+
+TEST_F(UsbDfuRecoveryTest, ForceRecoveryMode_StrapReleaseFailureFails)
+{
+    makeRecoveryReady();
+    auto& rec = test::usbdfu_fake_gpio::lines[kRecovery];
+    rec.throwOnSet = true;
+    rec.throwOnSetAfter = 1; // assert works, release throws
+
+    UsbDfuRecovery dut(makeConfig());
+    nlohmann::json out;
+    EXPECT_FALSE(dut.forceRecoveryMode(out));
+    EXPECT_NE(out.value("Error", ""), "");
+}
+
+// ============================================================================
 // runDfuDownload / runDfuUtil tests
 // ============================================================================
 

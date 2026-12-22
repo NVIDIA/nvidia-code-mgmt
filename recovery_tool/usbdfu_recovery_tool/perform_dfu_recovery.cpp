@@ -394,6 +394,28 @@ bool UsbDfuRecovery::deassertRecoveryMode(nlohmann::json& out)
     return true;
 }
 
+bool UsbDfuRecovery::forceRecoveryMode(nlohmann::json& out)
+{
+    bool ok = assertRecoveryMode(out);
+    // Reset only after a DFU timeout, so the HMC boots normally again
+    const bool resetAfter =
+        !ok && out.value("ErrorCode", std::uint8_t{0}) ==
+                   code(USBDFURecoveryErrorCode::DfuEnumerationFailed);
+    nlohmann::json release;
+    if (!setRecoveryStrap(0, release, resetAfter))
+    {
+        lg2::warning("Releasing the HMC recovery strap failed: {ERR}", "ERR",
+                     release.value("Error", "unknown error"));
+        if (ok)
+        {
+            out = std::move(release);
+            ok = false;
+        }
+    }
+    session_.release();
+    return ok;
+}
+
 bool UsbDfuRecovery::runPreliminaryBundle(
     const std::vector<std::filesystem::path>& bundle, nlohmann::json& out)
 {

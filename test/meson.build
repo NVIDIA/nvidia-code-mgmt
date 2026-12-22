@@ -1246,6 +1246,33 @@ test(
     workdir: meson.current_source_dir(),
 )
 
+# fw-status HMC force recovery
+test(
+    'test_usbdfu_fw_status',
+    executable(
+        'test_usbdfu_fw_status',
+        'test_usbdfu_fw_status.cpp',
+        '../fw-status/force_recovery/usbdfu_recovery_manager.cpp',
+        implicit_include_directories: false,
+        dependencies: [
+            test_dep,
+            sdbusplus,
+            phosphor_dbus_interfaces,
+            phosphor_logging,
+            nlohmann_json,
+            usbdfu_recovery_test_src,
+        ],
+        include_directories: include_directories(
+            'usbdfu_fakes',
+            '../fw-status',
+            '../fw-status/force_recovery',
+            '../recovery_tool/usbdfu_recovery_tool',
+            '../recovery_tool/common',
+        ),
+    ),
+    workdir: meson.current_source_dir(),
+)
+
 test(
     'test_spi_programmer_tool',
     executable(
@@ -1406,7 +1433,9 @@ test(
         'test_fw_status_main',
         'test_fw_status_main.cpp',
         implicit_include_directories: false,
+        # USB DFU wiring is covered by test_usbdfu_fw_status
         cpp_args: [
+            '-UUSBDFU_RECOVERY_SUPPORT',
             '-U_FORTIFY_SOURCE',
             '-D_FORTIFY_SOURCE=0',
             '-fno-stack-protector',

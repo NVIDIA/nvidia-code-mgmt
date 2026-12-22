@@ -38,6 +38,9 @@
 #include "usb_i2c_mapper.hpp"
 #include "usb_rcm_resource.hpp"
 #include "usbrcm_recovery_manager.hpp"
+#ifdef USBDFU_RECOVERY_SUPPORT
+#include "usbdfu_recovery_manager.hpp"
+#endif
 
 #include <phosphor-logging/lg2.hpp>
 #include <sdbusplus/bus.hpp>
@@ -53,6 +56,7 @@
 #include <exception>
 #include <filesystem>
 #include <limits>
+#include <map>
 #include <optional>
 #include <variant>
 
@@ -78,6 +82,12 @@ constexpr auto usbRcmForceRecoveryObjInterface =
     "xyz.openbmc_project.Configuration.USBRCMForceRecovery";
 constexpr auto usbRcmObjInterface =
     "xyz.openbmc_project.Configuration.USBRCMRecovery";
+#ifdef USBDFU_RECOVERY_SUPPORT
+constexpr auto usbDfuObjInterface =
+    "xyz.openbmc_project.Configuration.USBDFURecovery";
+constexpr auto usbDfuPolicyInterface =
+    "xyz.openbmc_project.Configuration.USBDFURecoveryPolicy";
+#endif
 constexpr auto cpldMonitorObjInterface =
     "xyz.openbmc_project.Configuration.CPLDGPIOMonitor";
 constexpr auto fwStatusService = "com.Nvidia.FWStatus";
@@ -785,6 +795,17 @@ void publishDBusRecoveryObject()
                                 return mgr->getObjectPath() == path;
                             }) != recoveryModeManagers.end();
     };
+
+#ifdef USBDFU_RECOVERY_SUPPORT
+    // HMC force recovery is on only with the platform policy
+    const bool hmcRecoveryPolicy =
+        std::ranges::any_of(managedObjects, [](const auto& object) {
+            const auto& ifaces = object.second;
+            return ifaces.contains(usbDfuPolicyInterface) &&
+                   getString(ifaces, usbDfuPolicyInterface, "DeviceType") ==
+                       "HMC";
+        });
+#endif
 
     for (const auto& [emObjectPath, interfaces] : managedObjects)
     {
@@ -1813,6 +1834,54 @@ void publishDBusRecoveryObject()
                                              *resources.back(),
                                              initialChassisPowerState);
         }
+#ifdef USBDFU_RECOVERY_SUPPORT
+        else if (interfaces.contains(usbDfuObjInterface))
+        {
+            if (!hmcRecoveryPolicy)
+            {
+                continue;
+            }
+            std::map<std::string, std::string> props;
+            for (const auto& [name, value] : interfaces.at(usbDfuObjInterface))
+            {
+                if (const auto* str = std::get_if<std::string>(&value))
+                {
+                    props.emplace(name, *str);
+                }
+            }
+            nvidia::recovery::UsbDfuFwStatusConfig cfg;
+            if (auto err =
+                    nvidia::recovery::parseUsbDfuFwStatusConfig(props, cfg))
+            {
+                lg2::error("Invalid USBDFURecovery {PATH}: {ERR}", "PATH",
+                           emObjectPath, "ERR", *err);
+                continue;
+            }
+
+            if (const auto& chassis = cfg.forceRecoveryChassisObject;
+                !chassis.empty())
+            {
+                const auto hmcObjPath =
+                    "/xyz/openbmc_project/recovery/hmc/" + chassis;
+                if (!recoveryManagerExists(hmcObjPath))
+                {
+                    try
+                    {
+                        recoveryModeManagers.push_back(
+                            std::make_unique<
+                                nvidia::recovery::USBDFURecoveryManager>(
+                                getBus(), chassis, hmcObjPath, cfg.recovery));
+                    }
+                    catch (const std::exception& e)
+                    {
+                        lg2::error(
+                            "Failed to create USBDFURecoveryManager: {ERR}",
+                            "ERR", e.what());
+                    }
+                }
+            }
+        }
+#endif
     }
 
     if (!startCentralizedPowerStateWatcher())
@@ -2177,7 +2246,11 @@ void checkEntityManagerAvailability()
                 // as a full object (isRecoveryConfigObject).
                 if (isRecoveryConfigObject(interfaces) ||
                     nvidia::software::updater::em_recovery::touchesConfig(
-                        interfaces))
+                        interfaces)
+#ifdef USBDFU_RECOVERY_SUPPORT
+                    || interfaces.contains(usbDfuPolicyInterface)
+#endif
+                )
                 {
                     // Idempotent: only newly-published configs are acted on.
                     publishDBusRecoveryObject();

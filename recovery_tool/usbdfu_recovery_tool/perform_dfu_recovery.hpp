@@ -34,6 +34,9 @@ constexpr const char* defaultUsbSysfsRoot = "/sys/bus/usb/devices";
  *  recovery_both writes both chips from one authenticated transfer. */
 constexpr const char* defaultDfuAltSetting = "recovery_cs0";
 
+/** Instances of usb-dfu-recovery@.service run the recovery worker */
+inline constexpr auto workerUnitPrefix = "usb-dfu-recovery@";
+
 /** Alt setting that writes both chips, so it needs twice the flash timeout. */
 constexpr const char* bothChipSelectsAlt = "recovery_both";
 
@@ -257,6 +260,9 @@ class UsbDfuRecovery
     bool assertRecoveryMode(nlohmann::json& out);
 
     bool deassertRecoveryMode(nlohmann::json& out);
+
+    /** Put the HMC in BootROM DFU and release the strap; no D-Bus. */
+    bool forceRecoveryMode(nlohmann::json& out);
 
     bool runPreliminaryBundle(const std::vector<std::filesystem::path>& bundle,
                               nlohmann::json& out);
