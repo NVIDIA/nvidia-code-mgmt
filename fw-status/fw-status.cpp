@@ -39,6 +39,7 @@
 #include "usb_rcm_resource.hpp"
 #include "usbrcm_recovery_manager.hpp"
 #ifdef USBDFU_RECOVERY_SUPPORT
+#include "usb_dfu_resource.hpp"
 #include "usbdfu_recovery_manager.hpp"
 #endif
 
@@ -622,6 +623,14 @@ static void refreshUSBRCMResourceHealth()
     refreshRecoveryResourceHealth<USBRcmResource>(resources);
 }
 
+#ifdef USBDFU_RECOVERY_SUPPORT
+// HMC-only refresh keeps slow MCU probes out of the SetRecoveryMode reply
+static void refreshUSBDfuResourceHealth()
+{
+    refreshRecoveryResourceHealth<USBDfuResource>(resources);
+}
+#endif
+
 /**
  * @brief Correct cached chassis power state that no longer matches D-Bus.
  *
@@ -797,7 +806,7 @@ void publishDBusRecoveryObject()
     };
 
 #ifdef USBDFU_RECOVERY_SUPPORT
-    // HMC force recovery is on only with the platform policy
+    // HMC force recovery and health are on only with the platform policy
     const bool hmcRecoveryPolicy =
         std::ranges::any_of(managedObjects, [](const auto& object) {
             const auto& ifaces = object.second;
@@ -1871,6 +1880,9 @@ void publishDBusRecoveryObject()
                             std::make_unique<
                                 nvidia::recovery::USBDFURecoveryManager>(
                                 getBus(), chassis, hmcObjPath, cfg.recovery));
+                        recoveryModeManagers.back()
+                            ->setRecoveryCompleteCallback(
+                                refreshUSBDfuResourceHealth);
                     }
                     catch (const std::exception& e)
                     {
@@ -1880,6 +1892,38 @@ void publishDBusRecoveryObject()
                     }
                 }
             }
+
+            if (!cfg.recovery.functionalUsbId)
+            {
+                lg2::error("HMC health at {PATH} needs FunctionalUsbId", "PATH",
+                           emObjectPath);
+                continue;
+            }
+            const auto healthObjPath =
+                getSoftwareDBusObjectPath(cfg.recoverySoftwareId);
+            if (std::find_if(resources.begin(), resources.end(),
+                             [&healthObjPath](const auto& resource) {
+                                 return resource->getObjectPath() ==
+                                        healthObjPath;
+                             }) != resources.end())
+            {
+                continue;
+            }
+
+            resources.push_back(std::make_unique<USBDfuResource>(
+                getBus(), cfg.recoverySoftwareId, cfg.recovery, []() {
+                    return nvidia::recovery::isUsbDfuWorkerActive(getBus());
+                }));
+            auto* resource = resources.back().get();
+            if (udevMonitor)
+            {
+                udevMonitor->registerAddRemoveCallback(
+                    cfg.recovery.usbPortFilter,
+                    [resource]() { resource->updateHealth(); });
+            }
+            applyChassisConnectionAndRefresh(interfaces, usbDfuObjInterface,
+                                             *resource,
+                                             initialChassisPowerState);
         }
 #endif
     }

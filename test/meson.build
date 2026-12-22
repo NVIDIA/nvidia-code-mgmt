@@ -1246,12 +1246,13 @@ test(
     workdir: meson.current_source_dir(),
 )
 
-# fw-status HMC force recovery
+# fw-status HMC force recovery and FW_RECOVERY_ item
 test(
     'test_usbdfu_fw_status',
     executable(
         'test_usbdfu_fw_status',
         'test_usbdfu_fw_status.cpp',
+        '../fw-status/usb_dfu_resource.cpp',
         '../fw-status/force_recovery/usbdfu_recovery_manager.cpp',
         implicit_include_directories: false,
         dependencies: [
@@ -1261,6 +1262,7 @@ test(
             phosphor_logging,
             nlohmann_json,
             usbdfu_recovery_test_src,
+            fw_status_base_resource_src,
         ],
         include_directories: include_directories(
             'usbdfu_fakes',

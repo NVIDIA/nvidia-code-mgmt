@@ -318,6 +318,9 @@ class BaseResource
      */
     void commitRecoveryModeError(uint8_t eid);
 
+    /** @brief Commit FirmwareInRecovery for a device without an MCTP EID */
+    void commitRecoveryModeEvent(const std::string& name);
+
   protected:
     const std::string path;
 

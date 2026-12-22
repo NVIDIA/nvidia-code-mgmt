@@ -1,24 +1,33 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 
-// fw-status HMC force recovery manager and its config
+// fw-status HMC force recovery manager, its config and USBDfuResource
 
 // Before gmock: generated error types collide with its FAIL() macro
 #include "../fw-status/force_recovery/usbdfu_recovery_manager.hpp"
+#include "../fw-status/usb_dfu_resource.hpp"
 #include "gpiod.hpp" // fake, resolved via usbdfu_fakes/
 
+#include <systemd/sd-event.h>
 #include <unistd.h>
 
 #include <sdbusplus/test/sdbus_mock.hpp>
 
 #include <cerrno>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
 #include "gtest/gtest.h"
+
+namespace test::fw_status_fake_base
+{
+extern std::vector<std::string> committedEvents;
+} // namespace test::fw_status_fake_base
 
 namespace
 {
@@ -27,7 +36,10 @@ using nvidia::recovery::UsbDfuFwStatusConfig;
 using ::testing::_;
 using ::testing::NiceMock;
 using ::testing::Return;
+using Health = HealthServer::HealthType;
+using State = OperationalStatusServer::StateType;
 
+namespace fakeEvents = test::fw_status_fake_base;
 namespace fakeGpio = test::usbdfu_fake_gpio;
 
 std::map<std::string, std::string> fullRecord()
@@ -101,6 +113,7 @@ class SysfsTest : public ::testing::Test
 
     void SetUp() override
     {
+        fakeEvents::committedEvents.clear();
         fakeGpio::reset();
         std::filesystem::remove_all(root);
         std::filesystem::create_directories(root);
@@ -211,6 +224,231 @@ TEST_F(UsbDfuManagerTest, SequenceFailureIsInternalFailure)
     noWorker();
     EXPECT_THROW(mgr->setRecoveryMode(), sdbusplus::exception_t);
     EXPECT_EQ(refreshes, 0);
+}
+
+class UsbDfuResourceTest : public SysfsTest
+{
+  protected:
+    std::optional<bool> recoveryActive = false;
+
+    std::unique_ptr<USBDfuResource> make(const std::string& port = "1-1")
+    {
+        return std::make_unique<USBDfuResource>(
+            bus, "FW_RECOVERY_HGX_FW_BMC_0", config(port),
+            [this]() { return recoveryActive; });
+    }
+
+    static void expect(USBDfuResource& r, Health health, State state)
+    {
+        EXPECT_EQ(r.health(), health);
+        EXPECT_EQ(r.state(), state);
+    }
+
+    static void expectRemoved(USBDfuResource& r)
+    {
+        EXPECT_THROW(r.health(), std::runtime_error);
+    }
+};
+
+TEST_F(UsbDfuResourceTest, Lifecycle)
+{
+    plug("1-2", "2245", "2700"); // other port: ignored
+    auto r = make("1-1");
+    EXPECT_EQ(r->getObjectPath(),
+              "/xyz/openbmc_project/software/FW_RECOVERY_HGX_FW_BMC_0");
+    r->updateHealth();
+    expect(*r, Health::Critical, State::UnavailableOffline);
+
+    // A worker with no device is in recovery, then unavailable again
+    recoveryActive = true;
+    r->updateHealth();
+    expect(*r, Health::Critical, State::StandbyOffline);
+    recoveryActive = false;
+    r->updateHealth();
+    expect(*r, Health::Critical, State::UnavailableOffline);
+
+    plug("1-1", "0525", "a4a2");
+    r->updateHealth();
+    expectRemoved(*r);
+
+    // A functional HMC stays healthy whatever the worker state: a worker
+    // skips it, so a running one is for another HMC
+    recoveryActive = true;
+    r->updateHealth();
+    expectRemoved(*r);
+    recoveryActive = std::nullopt;
+    r->updateHealth();
+    expectRemoved(*r);
+
+    // Unknown worker state keeps the last result
+    recoveryActive = true;
+    unplug("1-1");
+    r->updateHealth();
+    expect(*r, Health::Critical, State::StandbyOffline);
+    recoveryActive = std::nullopt;
+    r->updateHealth();
+    expect(*r, Health::Critical, State::StandbyOffline);
+    recoveryActive = false;
+
+    unplug("1-1");
+    r->updateHealth();
+    expect(*r, Health::Critical, State::UnavailableOffline);
+
+    plug("1-1", "2245", "2700");
+    r->updateHealth();
+    r->updateHealth();
+    expect(*r, Health::Critical, State::StandbyOffline);
+    // Worker runs log nothing; the DFU entry logs once
+    ASSERT_EQ(fakeEvents::committedEvents.size(), 1u);
+    EXPECT_EQ(fakeEvents::committedEvents[0], "FW_RECOVERY_HGX_FW_BMC_0");
+}
+
+TEST_F(UsbDfuResourceTest, WorkerUnitStateChangeRefreshesHealth)
+{
+    sd_bus_message_handler_t onSignal = nullptr;
+    void* userdata = nullptr;
+    EXPECT_CALL(mock, sd_bus_add_match(_, _, _, _, _))
+        .WillOnce([&](sd_bus*, sd_bus_slot**, const char*,
+                      sd_bus_message_handler_t cb, void* data) {
+            onSignal = cb;
+            userdata = data;
+            return 0;
+        });
+    auto r = make();
+    r->updateHealth();
+    expect(*r, Health::Critical, State::UnavailableOffline);
+    ASSERT_NE(onSignal, nullptr);
+
+    auto signalBus = sdbusplus::bus::new_default();
+    auto send = [&](const char* path) {
+        auto msg = signalBus.new_signal(path, "org.freedesktop.DBus.Properties",
+                                        "PropertiesChanged");
+        auto* raw = msg.release();
+        ASSERT_GE(sd_bus_message_seal(raw, 0, 0), 0);
+        onSignal(raw, userdata, nullptr);
+        sd_bus_message_unref(raw);
+    };
+
+    // Worker turns activating: other units are ignored, the worker's refreshes
+    recoveryActive = true;
+    send("/org/freedesktop/systemd1/unit/nsmd_2eservice");
+    expect(*r, Health::Critical, State::UnavailableOffline);
+    send("/org/freedesktop/systemd1/unit/"
+         "usb_2ddfu_2drecovery_40HGX_5fFW_5fBMC_5f0_2eservice");
+    expect(*r, Health::Critical, State::StandbyOffline);
+}
+
+TEST_F(UsbDfuResourceTest, EventDeferredWhileWorkerRuns)
+{
+    plug("1-1", "2245", "2700");
+    recoveryActive = true;
+    auto r = make();
+    r->updateHealth();
+    expect(*r, Health::Critical, State::StandbyOffline);
+    EXPECT_TRUE(fakeEvents::committedEvents.empty());
+
+    // Worker gone, HMC still in DFU
+    recoveryActive = false;
+    r->updateHealth();
+    r->updateHealth();
+    ASSERT_EQ(fakeEvents::committedEvents.size(), 1u);
+}
+
+TEST_F(UsbDfuResourceTest, UnknownWorkerStateLogsNoEvent)
+{
+    plug("1-1", "2245", "2700");
+    recoveryActive = std::nullopt;
+    auto r = make();
+    r->updateHealth();
+    expect(*r, Health::Critical, State::StandbyOffline);
+    EXPECT_TRUE(fakeEvents::committedEvents.empty());
+
+    recoveryActive = false;
+    r->updateHealth();
+    ASSERT_EQ(fakeEvents::committedEvents.size(), 1u);
+
+    // Losing the worker state again does not log a second event
+    recoveryActive = std::nullopt;
+    r->updateHealth();
+    recoveryActive = false;
+    r->updateHealth();
+    EXPECT_EQ(fakeEvents::committedEvents.size(), 1u);
+}
+
+TEST_F(UsbDfuResourceTest, MissingFunctionalUsbIdIsRejected)
+{
+    auto cfg = config();
+    cfg.functionalUsbId.reset();
+    EXPECT_THROW(USBDfuResource(bus, "FW_RECOVERY_HGX_FW_BMC_0", cfg,
+                                []() { return std::optional<bool>(false); }),
+                 std::invalid_argument);
+}
+
+TEST_F(UsbDfuResourceTest, ChassisOffIsWarningWhenPowerGated)
+{
+    auto r = make();
+    r->setConnectedToChassis(true);
+    r->setChassisPowerState("xyz.openbmc_project.State.Chassis.PowerState.Off");
+    r->updateHealth();
+    expect(*r, Health::Warning, State::UnavailableOffline);
+}
+
+TEST_F(UsbDfuResourceTest, PowerOnSettlingDefersUpdate)
+{
+    auto r = make();
+    r->setConnectedToChassis(true);
+    r->setChassisPowerState("xyz.openbmc_project.State.Chassis.PowerState.On");
+    r->setPowerOnSettling(true);
+    plug("1-1", "2245", "2700");
+    r->updateHealth();
+    EXPECT_TRUE(fakeEvents::committedEvents.empty());
+
+    r->setPowerOnSettling(false);
+    r->updateHealth();
+    expect(*r, Health::Critical, State::StandbyOffline);
+}
+
+// Runs the default event loop, where the lookup retry timer lives
+void runEvents(std::chrono::milliseconds duration)
+{
+    sd_event* event = nullptr;
+    ASSERT_GE(sd_event_default(&event), 0);
+    const auto end = std::chrono::steady_clock::now() + duration;
+    while (std::chrono::steady_clock::now() < end)
+    {
+        sd_event_run(event, 100'000);
+    }
+    sd_event_unref(event);
+}
+
+TEST_F(UsbDfuResourceTest, FailedLookupAfterRemovalIsRetried)
+{
+    plug("1-1", "0525", "a4a2");
+    auto r = make();
+    r->updateHealth();
+    expectRemoved(*r);
+
+    // Lookup fails on removal; systemd recovers with no further signal
+    unplug("1-1");
+    recoveryActive = std::nullopt;
+    r->updateHealth();
+    expectRemoved(*r);
+    recoveryActive = false;
+    runEvents(std::chrono::milliseconds(2500));
+    expect(*r, Health::Critical, State::UnavailableOffline);
+}
+
+TEST_F(UsbDfuResourceTest, LookupRetriesAreBounded)
+{
+    int lookups = 0;
+    auto r = std::make_unique<USBDfuResource>(bus, "FW_RECOVERY_HGX_FW_BMC_0",
+                                              config("1-1"), [&lookups]() {
+                                                  ++lookups;
+                                                  return std::optional<bool>();
+                                              });
+    r->updateHealth();
+    runEvents(std::chrono::milliseconds(12500));
+    EXPECT_EQ(lookups, 6); // first lookup plus five retries
 }
 
 } // namespace

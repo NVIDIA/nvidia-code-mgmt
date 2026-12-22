@@ -57,11 +57,12 @@ source_files = [
     'force_recovery/usbrcm_recovery_manager.cpp',
 ]
 
-# AST2700 HMC force recovery (shares the usbdfu worker's GPIO code)
+# AST2700 HMC force recovery and health (shares the usbdfu worker's GPIO code)
 if get_option('USBDFU_RECOVERY_SUPPORT').enabled()
     usbdfu_recovery_dir = '../recovery_tool/usbdfu_recovery_tool'
     inc_dirs = [inc_dirs, include_directories(usbdfu_recovery_dir)]
     source_files += [
+        'usb_dfu_resource.cpp',
         'force_recovery/usbdfu_recovery_manager.cpp',
         join_paths(usbdfu_recovery_dir, 'perform_dfu_recovery.cpp'),
         join_paths(usbdfu_recovery_dir, 'process_utils.cpp'),

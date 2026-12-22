@@ -17,7 +17,27 @@
 
 #include "base_resource.hpp"
 
+#include <systemd/sd-bus.h>
+
 #include <phosphor-logging/device_error_log.hpp>
+#include <xyz/openbmc_project/Logging/Entry/server.hpp>
+
+#include <map>
+#include <system_error>
+
+namespace
+{
+
+int onEventCreated(sd_bus_message* reply, void*, sd_bus_error*)
+{
+    if (const auto* err = sd_bus_message_get_error(reply))
+    {
+        lg2::error("FirmwareInRecovery Create failed: {ERR}", "ERR", err->name);
+    }
+    return 0;
+}
+
+} // namespace
 
 void BaseResource::commitRecoveryModeError(uint8_t eid)
 {
@@ -48,5 +68,41 @@ void BaseResource::commitRecoveryModeError(uint8_t eid)
     {
         lg2::error("Failed to commit recovery mode error for device {DEVICE}",
                    "DEVICE", name);
+    }
+}
+
+void BaseResource::commitRecoveryModeEvent(const std::string& name)
+{
+    using Level =
+        sdbusplus::xyz::openbmc_project::Logging::server::Entry::Level;
+    constexpr auto messageId = "NvidiaUpdate.1.0.FirmwareInRecovery";
+    std::map<std::string, std::string> additionalData = {
+        {"REDFISH_MESSAGE_ID", messageId},
+        {"REDFISH_MESSAGE_ARGS", name},
+        {"REDFISH_ORIGIN_OF_CONDITION", name}};
+
+    lg2::info("Committing FirmwareInRecovery for {DEVICE}", "DEVICE", name);
+    try
+    {
+        auto method = bus.new_method_call(
+            "xyz.openbmc_project.Logging", "/xyz/openbmc_project/logging",
+            "xyz.openbmc_project.Logging.Create", "Create");
+        method.append(
+            messageId,
+            sdbusplus::xyz::openbmc_project::Logging::server::convertForMessage(
+                Level::Critical),
+            additionalData);
+        // Floating slot: the bus owns the call, so the caller never waits
+        int r = sd_bus_call_async(nullptr, nullptr, method.get(),
+                                  onEventCreated, nullptr, 0);
+        if (r < 0)
+        {
+            throw std::system_error(-r, std::generic_category());
+        }
+    }
+    catch (const std::exception& e)
+    {
+        lg2::error("Failed to commit FirmwareInRecovery for {DEVICE}: {ERR}",
+                   "DEVICE", name, "ERR", e.what());
     }
 }
