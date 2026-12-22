@@ -28,14 +28,17 @@ struct udev_device;
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 
 /**
  * @class UdevMonitor
- * @brief Monitors USB device add events via libudev
+ * @brief Monitors USB device add and remove events via libudev
  *
- * Shared instance for all USBRcmResources. Created lazily via getUdevMonitor().
- * Only triggers callbacks on device add events; removal is handled via MCTP
- * D-Bus signals.
+ * Shared by the USB RCM and USB DFU resources. Created lazily via
+ * getUdevMonitor(). USB RCM per-port callbacks fire on add only; their removal
+ * is handled via MCTP D-Bus signals. USB DFU add/remove callbacks fire on
+ * both.
  */
 class UdevMonitor
 {
@@ -63,11 +66,19 @@ class UdevMonitor
      */
     void unregisterCallback(const std::string& portPath);
 
+    /**
+     * @brief Register a callback for add/remove at portPath, the port
+     *        usb_sysfs::findDevice() matches; an empty portPath matches all
+     */
+    void registerAddRemoveCallback(const std::string& portPath,
+                                   Callback callback);
+
   private:
     struct udev* udev = nullptr;
     struct udev_monitor* monitor = nullptr;
     std::unique_ptr<sdeventplus::source::IO> ioSource;
     std::unordered_map<std::string, Callback> callbacks;
+    std::vector<std::pair<std::string, Callback>> addRemoveCallbacks;
 
     /**
      * @brief Handle incoming udev events

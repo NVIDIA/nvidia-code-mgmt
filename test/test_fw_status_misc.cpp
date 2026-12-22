@@ -416,6 +416,37 @@ TEST_F(FWStatusMiscTest, UdevMonitorExhaustivelyCoversActionCallbackTruthTable)
     EXPECT_EQ(fakeUdev.unrefDeviceCount, 4);
 }
 
+TEST_F(FWStatusMiscTest, UdevMonitorAddRemoveCallbacksMatchExactPort)
+{
+    auto event = sdeventplus::Event::get_default();
+    UdevMonitor monitor(event);
+    int portCount = 0;
+    int anyCount = 0;
+
+    monitor.registerAddRemoveCallback("1-1", [&]() { ++portCount; });
+    monitor.registerAddRemoveCallback("", [&]() { ++anyCount; });
+
+    auto dispatch = [&](std::string action, std::string portPath) {
+        fakeUdev.pendingDevice = FakeDeviceData{
+            .action = std::move(action),
+            .devpath = std::string("/sys/devices/platform/usb1/") + portPath,
+        };
+        monitor.handleUdevEvent();
+    };
+
+    dispatch("add", "1-1");
+    dispatch("remove", "1-1");
+    EXPECT_EQ(portCount, 2);
+
+    // Other ports and non add/remove actions are ignored
+    dispatch("add", "1-1/1-1.2");
+    dispatch("add", "1-10");
+    dispatch("change", "1-1");
+    dispatch("bind", "1-1");
+    EXPECT_EQ(portCount, 2);
+    EXPECT_EQ(anyCount, 4);
+}
+
 TEST_F(FWStatusMiscTest, MctpDiscoveryResourceCoversSignalBranches)
 {
     TestDiscoveryResource resource(bus, "/xyz/openbmc_project/software/mctp0",

@@ -89,6 +89,14 @@ void UdevMonitor::unregisterCallback(const std::string& portPath)
     callbacks.erase(portPath);
 }
 
+void UdevMonitor::registerAddRemoveCallback(const std::string& portPath,
+                                            Callback callback)
+{
+    addRemoveCallbacks.emplace_back(portPath, std::move(callback));
+    lg2::info("Registered udev add/remove callback for USB port: {PORT}",
+              "PORT", portPath.empty() ? std::string("<any>") : portPath);
+}
+
 void UdevMonitor::handleUdevEvent()
 {
     struct udev_device* dev = udev_monitor_receive_device(monitor);
@@ -111,6 +119,17 @@ void UdevMonitor::handleUdevEvent()
     if (portPath.empty())
     {
         return;
+    }
+
+    if (action == "add" || action == "remove")
+    {
+        for (const auto& [port, cb] : addRemoveCallbacks)
+        {
+            if (port.empty() || portPath == port)
+            {
+                cb();
+            }
+        }
     }
 
     if (action == "add" && callbacks.contains(portPath))
