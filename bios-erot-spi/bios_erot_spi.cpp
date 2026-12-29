@@ -120,6 +120,9 @@ constexpr uint8_t queryBootStatusCommand = 0x05;
 constexpr size_t bootStatusResponseSize = 9;
 constexpr size_t ap0BootCompleteBit = 5;
 constexpr uint8_t imageCopyStateQueryAction = 0x06;
+constexpr uint8_t imageCopyPendingQueryAction = 0x07;
+constexpr size_t imageCopyPendingResponseSize = 2;
+constexpr uint8_t erotNoImageCopyPending = 0x01;
 constexpr uint8_t maxOperationProgress = 90;
 constexpr uint8_t operationProgressIncrement = 15;
 constexpr uint8_t imageCopyProgressNotSupported = 0x65;
@@ -153,6 +156,7 @@ struct VdmCommand
     std::span<const uint8_t> payload;
     size_t responseSize;
     uint8_t version = mctp_vdm::nvidiaMsgVersion;
+    bool validateResponseHeader = false;
 };
 
 struct OperationConfig
@@ -251,7 +255,7 @@ class BiosEroTSpi
      * @param instanceIdManager NVIDIA VDM instance ID manager.
      * @param eid MCTP endpoint ID of the SBIOS ERoT.
      */
-    BiosEroTSpi(sdbusplus::bus::bus& bus, sdeventplus::Event& event,
+    BiosEroTSpi(sdbusplus::bus_t& bus, sdeventplus::Event& event,
                 mctp_vdm::requester::Handler& requestHandler,
                 mctp_socket::Handler& socketHandler,
                 mctp_vdm::InstanceIdMgr& instanceIdManager, uint8_t eid,
@@ -315,7 +319,7 @@ class BiosEroTSpi
 
     struct CommitImageRequest
     {
-        std::vector<sdbusplus::message::object_path> targets;
+        std::vector<sdbusplus::object_path> targets;
     };
 
     struct PolicyWriteRequest
@@ -330,7 +334,7 @@ class BiosEroTSpi
 
     struct AsyncOperationResult
     {
-        AsyncOperationResult(sdbusplus::bus::bus& bus, std::string pathIn) :
+        AsyncOperationResult(sdbusplus::bus_t& bus, std::string pathIn) :
             path(std::move(pathIn)), status(bus, path.c_str()),
             value(bus, path.c_str())
         {}
@@ -394,8 +398,7 @@ class BiosEroTSpi
     class ImageCopyProvider : public ImageCopyProviderInterface
     {
       public:
-        ImageCopyProvider(sdbusplus::bus::bus& bus,
-                          BiosEroTSpi& providerBackend,
+        ImageCopyProvider(sdbusplus::bus_t& bus, BiosEroTSpi& providerBackend,
                           const std::string& target) :
             ImageCopyProviderInterface(
                 bus, (std::string(chassisInventoryPath) + target).c_str(),
@@ -413,7 +416,7 @@ class BiosEroTSpi
         }
 
         void requestImageCopy(
-            std::vector<sdbusplus::message::object_path> objectPaths) override
+            std::vector<sdbusplus::object_path> objectPaths) override
         {
             providerBackend.requestImageCopy(std::move(objectPaths));
         }
@@ -484,23 +487,22 @@ class BiosEroTSpi
     class ImageCopyPolicySet : public sdbusplus::server::com::nvidia::async::Set
     {
       public:
-        ImageCopyPolicySet(sdbusplus::bus::bus& bus, const std::string& path,
+        ImageCopyPolicySet(sdbusplus::bus_t& bus, const std::string& path,
                            BiosEroTSpi& providerBackend) :
             sdbusplus::server::com::nvidia::async::Set(bus, path.c_str()),
             providerBackend(providerBackend)
         {}
 
-        sdbusplus::message::object_path
-            set(std::string interface, std::string property,
-                ImageCopyPolicySetValue value) override;
+        sdbusplus::object_path set(std::string interface, std::string property,
+                                   ImageCopyPolicySetValue value) override;
 
       private:
         BiosEroTSpi& providerBackend;
     };
 
-    sdbusplus::message::object_path
-        updateImageCopyPolicy(std::string interface, std::string property,
-                              ImageCopyPolicySetValue value)
+    sdbusplus::object_path updateImageCopyPolicy(std::string interface,
+                                                 std::string property,
+                                                 ImageCopyPolicySetValue value)
     {
         if (interface != imageCopyPolicyInterfaceName ||
             property != imageCopyPolicyPropertyName)
@@ -534,7 +536,7 @@ class BiosEroTSpi
     }
 
     bool validateImageCopyTargets(
-        const std::vector<sdbusplus::message::object_path>& objectPaths) const
+        const std::vector<sdbusplus::object_path>& objectPaths) const
     {
         if (objectPaths.empty())
         {
@@ -610,8 +612,7 @@ class BiosEroTSpi
         executeOperation(Operation::clear, std::move(wrapped));
     }
 
-    void requestCommitImage(
-        std::vector<sdbusplus::message::object_path> objectPaths)
+    void requestCommitImage(std::vector<sdbusplus::object_path> objectPaths)
     {
         if (!validateImageCopyTargets(objectPaths))
         {
@@ -705,8 +706,7 @@ class BiosEroTSpi
         return result;
     }
 
-    void requestImageCopy(
-        std::vector<sdbusplus::message::object_path> objectPaths)
+    void requestImageCopy(std::vector<sdbusplus::object_path> objectPaths)
     {
         startOperation(CommitImageRequest{std::move(objectPaths)});
     }
@@ -807,23 +807,32 @@ class BiosEroTSpi
      *
      * @param response Response returned by the MCTP requester.
      * @param responseLength Length of the returned response.
-     * @param expectedSize Expected response payload size.
+     * @param command Expected response payload size and header policy.
      * @return Response payload, or nullopt for an invalid response.
      */
     static std::optional<std::vector<uint8_t>>
         parseResponse(const mctp_vdm::Message* response, size_t responseLength,
-                      size_t expectedSize)
+                      const VdmCommand& command)
     {
         if (response == nullptr)
         {
             lg2::error("BIOS ERoT VDM response is missing");
             return std::nullopt;
         }
-        if (responseLength != expectedSize)
+        if (responseLength != command.responseSize)
         {
             lg2::error(
                 "Unexpected BIOS ERoT VDM response length={LENGTH}, expected={EXPECTED}",
-                "LENGTH", responseLength, "EXPECTED", expectedSize);
+                "LENGTH", responseLength, "EXPECTED", command.responseSize);
+            return std::nullopt;
+        }
+        if (command.validateResponseHeader &&
+            (be32toh(response->hdr.iana) != mctp_vdm::nvidiaIANA ||
+             response->hdr.msgVersion != command.version))
+        {
+            lg2::error("Unexpected BIOS ERoT VDM response header", "IANA",
+                       be32toh(response->hdr.iana), "VERSION",
+                       response->hdr.msgVersion, "EXPECTED", command.version);
             return std::nullopt;
         }
         if (response->payload[0] != completionSuccess)
@@ -1013,7 +1022,7 @@ class BiosEroTSpi
             }
             self.lastCommandAnswered = response != nullptr;
             return BiosEroTSpi::parseResponse(response, responseLength,
-                                              command.responseSize);
+                                              command);
         }
 
       private:
@@ -1626,14 +1635,21 @@ class BiosEroTSpi
      */
     void applyBackgroundImageCopySample(
         const std::optional<std::vector<uint8_t>>& progress,
-        const std::optional<std::vector<uint8_t>>& policy)
+        const std::optional<std::vector<uint8_t>>& policy, bool noCopyPending)
     {
         if (!imageCopyProvider || backgroundRefreshPaused())
         {
             return;
         }
 
-        if (progress && progress->size() >= 3)
+        if (noCopyPending)
+        {
+            // Progress resets across AC cycles even when the slots are synced.
+            // Match legacy Redfish behavior without changing CommitImage
+            // polling.
+            setImageCopyState(ImageCopyStateStatus::Complete, 100);
+        }
+        else if (progress && progress->size() >= 3)
         {
             handleImageCopyState(*progress);
         }
@@ -1659,8 +1675,7 @@ class BiosEroTSpi
      * @brief Query ImageCopyState and ImageCopyPolicy at startup and every
      * 30 seconds.
      *
-     * The same two queries run while the service is idle, including when
-     * the ERoT reports an in-progress copy started outside this service.
+     * If the ERoT reports no copy started, also check whether one is pending.
      * The poll waits while a client request is sending VDM.
      * backgroundQueryActive makes an in-flight sample block startOperation.
      */
@@ -1673,6 +1688,14 @@ class BiosEroTSpi
             .payload = progressPayload,
             .responseSize = 3,
             .version = 0x02,
+        };
+        static constexpr std::array<uint8_t, 1> pendingPayload{
+            imageCopyPendingQueryAction};
+        static constexpr VdmCommand pendingQuery{
+            .code = commitImageCommand,
+            .payload = pendingPayload,
+            .responseSize = imageCopyPendingResponseSize,
+            .validateResponseHeader = true,
         };
         static constexpr std::array<uint8_t, 1> policyPayload{
             imageCopyPolicyQueryAction};
@@ -1692,10 +1715,18 @@ class BiosEroTSpi
             backgroundQueryActive = true;
             std::optional<std::vector<uint8_t>> progress;
             std::optional<std::vector<uint8_t>> policy;
+            bool noCopyPending = false;
             try
             {
                 progress = co_await ErotCommand{*this, progressQuery};
                 policy = co_await ErotCommand{*this, policyQuery};
+                if (progress && progress->at(1) == erotImageCopyNotTriggered)
+                {
+                    const auto pending =
+                        co_await ErotCommand{*this, pendingQuery};
+                    noCopyPending =
+                        pending && pending->at(1) == erotNoImageCopyPending;
+                }
             }
             catch (const std::exception& e)
             {
@@ -1709,12 +1740,12 @@ class BiosEroTSpi
                     "SBIOS ERoT background image copy refresh failed: unknown exception");
             }
             backgroundQueryActive = false;
-            applyBackgroundImageCopySample(progress, policy);
+            applyBackgroundImageCopySample(progress, policy, noCopyPending);
             co_await Sleep{backgroundRefreshTimer, backgroundRefreshInterval};
         }
     }
 
-    sdbusplus::bus::bus& bus;
+    sdbusplus::bus_t& bus;
     sdbusplus::server::interface_t clearInterface;
     mctp_vdm::requester::Handler& requestHandler;
     mctp_socket::Handler& socketHandler;
@@ -1744,7 +1775,7 @@ class BiosEroTSpi
     std::unique_ptr<ImageCopyPolicySet> imageCopyPolicySet;
 };
 
-sdbusplus::message::object_path BiosEroTSpi::ImageCopyPolicySet::set(
+sdbusplus::object_path BiosEroTSpi::ImageCopyPolicySet::set(
     std::string interface, std::string property, ImageCopyPolicySetValue value)
 {
     return providerBackend.updateImageCopyPolicy(
@@ -1871,7 +1902,7 @@ std::optional<std::string>
  * @param instanceIdManager NVIDIA VDM instance ID manager.
  * @param provider Provider instance to populate.
  */
-void populateProvider(sdbusplus::bus::bus& bus, sdeventplus::Event& event,
+void populateProvider(sdbusplus::bus_t& bus, sdeventplus::Event& event,
                       mctp_vdm::requester::Handler& requestHandler,
                       mctp_socket::Handler& socketHandler,
                       mctp_vdm::InstanceIdMgr& instanceIdManager,
@@ -1937,7 +1968,7 @@ int main()
             sdbusplus::bus::match::rules::interfacesAdded(inventoryRootPath),
             [&bus, &event, &requestHandler, &socketHandler, &instanceIdManager,
              &provider](sdbusplus::message::message& message) {
-                sdbusplus::message::object_path path;
+                sdbusplus::object_path path;
                 dbus::InterfaceMap interfaces;
                 message.read(path, interfaces);
                 if (interfaces.contains(configInterface))
