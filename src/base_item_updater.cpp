@@ -286,6 +286,16 @@ std::string recoveryPackageModel(const std::string& updaterName,
     return {};
 }
 
+void BaseItemUpdater::clearStagedImages() const
+{
+    // StartUpdate stages under the package UUID: nothing else is removed
+    const std::filesystem::path uploadDir = getImageUploadDir();
+    for (const auto& [uuid, device] : deviceIds)
+    {
+        cleanupImageUploadDir(uploadDir / uuid);
+    }
+}
+
 void BaseItemUpdater::waitForRecoveryPackage()
 {
     if (!deviceIds.empty() || !recoveryPackages.contains(getName()))

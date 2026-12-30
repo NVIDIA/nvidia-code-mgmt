@@ -108,6 +108,12 @@ class BaseItemUpdater : public DBUSUtils
      */
     void waitForRecoveryPackage();
     /**
+     * @brief Remove what a previous instance of the item updater staged for
+     *        its packages, so that an update interrupted by a restart of the
+     *        item updater does not go on with the staged images.
+     */
+    void clearStagedImages() const;
+    /**
      * @brief Destructor
      */
     virtual ~BaseItemUpdater()

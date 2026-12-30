@@ -152,6 +152,7 @@ class TestableItemUpdater : public BaseItemUpdater
 
     using BaseItemUpdater::applyTargetFilters;
     using BaseItemUpdater::cleanupImageUploadDir;
+    using BaseItemUpdater::clearStagedImages;
     using BaseItemUpdater::createSoftwareObject;
     using BaseItemUpdater::getBusName;
     using BaseItemUpdater::getDbusService;
@@ -618,6 +619,59 @@ TEST_F(BaseUpdaterControllerTest, CleanupImageUploadDirRemovesTheStagedTree)
     updater.cleanupImageUploadDir(dirPath);
     EXPECT_FALSE(std::filesystem::exists(dirPath));
     EXPECT_NO_THROW(updater.cleanupImageUploadDir(dirPath));
+}
+
+/* An item updater that stages under the test's own directory */
+class StagingItemUpdater : public TestableItemUpdater
+{
+  public:
+    StagingItemUpdater(sdbusplus::bus_t& bus, std::filesystem::path dir) :
+        TestableItemUpdater(bus), uploadDir(std::move(dir))
+    {}
+
+    std::string getImageUploadDir() const override
+    {
+        return uploadDir;
+    }
+
+    std::filesystem::path uploadDir;
+};
+
+TEST_F(BaseUpdaterControllerTest, ClearStagedImagesRemovesEveryPackageUuidTree)
+{
+    ScopedTempDir tempDir;
+    StagingItemUpdater updater(bus, tempDir.path());
+    updater.insertToUUIDMap("uuid-9", "Model-Z", "ACME");
+    writeFile(tempDir.path() / "uuid-1" / "image", "data");
+    writeFile(tempDir.path() / "uuid-9" / "10" / "image", "data");
+    writeFile(tempDir.path() / "uuid-9" / "20" / "image", "data");
+
+    updater.clearStagedImages();
+
+    EXPECT_FALSE(std::filesystem::exists(tempDir.path() / "uuid-1"));
+    EXPECT_FALSE(std::filesystem::exists(tempDir.path() / "uuid-9"));
+}
+
+TEST_F(BaseUpdaterControllerTest, ClearStagedImagesKeepsWhatIsNotAPackageUuid)
+{
+    ScopedTempDir tempDir;
+    StagingItemUpdater updater(bus, tempDir.path());
+    writeFile(tempDir.path() / "active" / "image", "kept");
+    writeFile(tempDir.path() / "slot.json", "kept");
+
+    updater.clearStagedImages();
+
+    EXPECT_TRUE(std::filesystem::exists(tempDir.path() / "active" / "image"));
+    EXPECT_TRUE(std::filesystem::exists(tempDir.path() / "slot.json"));
+}
+
+TEST_F(BaseUpdaterControllerTest, ClearStagedImagesWithNothingStagedDoesNothing)
+{
+    ScopedTempDir tempDir;
+    StagingItemUpdater updater(bus, tempDir.path() / "missing");
+
+    EXPECT_NO_THROW(updater.clearStagedImages());
+    EXPECT_FALSE(std::filesystem::exists(tempDir.path() / "missing"));
 }
 
 TEST_F(BaseUpdaterControllerTest,

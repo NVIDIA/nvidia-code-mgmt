@@ -396,6 +396,7 @@ try
         return -1;
     }
     itemUpdater->waitForRecoveryPackage();
+    itemUpdater->clearStagedImages();
     itemUpdater->watchNewlyAddedDevice();
     itemUpdater->readExistingFirmWare();
     bus.attach_event(loop, SD_EVENT_PRIORITY_NORMAL);
